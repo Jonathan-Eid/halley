@@ -63,6 +63,7 @@ pub(super) fn handle<D: SessionDriver, B: InputBackend>(
                 axis_event,
                 result.forward_horizontal,
                 result.forward_vertical,
+                session.settings.input.touchpad_scroll_factor,
             );
             pointer_handle.axis(session, frame);
         }

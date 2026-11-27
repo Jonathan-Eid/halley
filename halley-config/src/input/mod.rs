@@ -54,6 +54,7 @@ pub struct Input {
     pub keyboard: KeyboardConfig,
     pub gestures: GestureSettings,
     pub touchpad: DeviceSettings,
+    pub touchpad_scroll_factor: f64,
     pub mouse: DeviceSettings,
     pub trackpoint: DeviceSettings,
     pub trackball: DeviceSettings,
@@ -72,6 +73,7 @@ impl Default for Input {
             keyboard: KeyboardConfig::default(),
             gestures: GestureSettings::default(),
             touchpad: DeviceSettings::default(),
+            touchpad_scroll_factor: 1.0,
             mouse: DeviceSettings::default(),
             trackpoint: DeviceSettings::default(),
             trackball: DeviceSettings::default(),
@@ -180,6 +182,20 @@ pub fn parse_input(config: &RuneConfig) -> Result<Input, InputParseError> {
         None => defaults.gestures,
     };
     let touchpad = parse_device_section(input_fields, "touchpad", DeviceKind::Touchpad)?;
+    let touchpad_scroll_factor = match field(input_fields, "touchpad") {
+        Some(value) => optional_number(
+            object(value, "input.touchpad")?,
+            "scroll-factor",
+            "input.touchpad",
+        )?
+        .unwrap_or(defaults.touchpad_scroll_factor),
+        None => defaults.touchpad_scroll_factor,
+    };
+    if !(0.1..=5.0).contains(&touchpad_scroll_factor) {
+        return Err(InputParseError(
+            "input.touchpad.scroll-factor must be between 0.1 and 5.0".to_string(),
+        ));
+    }
     let mouse = match field(input_fields, "mouse") {
         Some(value) => parse_device_settings(
             object(value, "input.mouse")?,
@@ -205,6 +221,7 @@ pub fn parse_input(config: &RuneConfig) -> Result<Input, InputParseError> {
         keyboard,
         gestures,
         touchpad,
+        touchpad_scroll_factor,
         mouse,
         trackpoint,
         trackball,
@@ -564,6 +581,7 @@ fn parse_device_settings(
         "middle-emulation",
     ];
     const TOUCHPAD_FIELDS: &[&str] = &[
+        "scroll-factor",
         "enabled",
         "natural-scroll",
         "accel-speed",
@@ -859,6 +877,22 @@ mod tests {
     fn parse(source: &str) -> Result<Input, InputParseError> {
         let config = RuneConfig::from_str(source).expect("syntactically valid Rune");
         parse_input(&config)
+    }
+
+    #[test]
+    fn touchpad_scroll_factor_accepts_bounded_values() {
+        assert_eq!(parse("").unwrap().touchpad_scroll_factor, 1.0);
+        for value in ["0.1", "1.0", "5.0"] {
+            let config = format!("input:\n  touchpad:\n    scroll-factor {value}\n  end\nend\n");
+            assert_eq!(
+                parse(&config).unwrap().touchpad_scroll_factor,
+                value.parse::<f64>().unwrap()
+            );
+        }
+        for value in ["0.0", "5.1", "-1.0", "\"bad\""] {
+            let config = format!("input:\n  touchpad:\n    scroll-factor {value}\n  end\nend\n");
+            assert!(parse(&config).is_err(), "{value}");
+        }
     }
 
     #[test]

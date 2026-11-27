@@ -651,10 +651,13 @@ where
         }
         InputEvent::PointerAxis { event } => {
             update_pointer_focus(session, &pointer, event.time().millis());
-            pointer.axis(
-                session,
-                crate::input::pointer::axis_frame_filtered(event, true, true),
+            let frame = crate::input::pointer::axis_frame_filtered(
+                event,
+                true,
+                true,
+                session.settings.input.touchpad_scroll_factor,
             );
+            pointer.axis(session, frame);
             pointer.frame(session);
         }
         _ => {}

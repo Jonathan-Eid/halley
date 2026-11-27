@@ -172,7 +172,9 @@ input:
 
   touchpad:
     # All fields are optional. Omission restores the device's own libinput
-    # default. Unsupported capabilities are ignored by libinput.
+    # default, except scroll-factor which defaults to 1.0. Unsupported
+    # capabilities are ignored by libinput.
+    # scroll-factor 1.0          # client finger scrolling, 0.1 through 5.0
     #
     # enabled true
     # natural-scroll false

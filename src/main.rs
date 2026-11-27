@@ -49,6 +49,7 @@ fn main() {
         return;
     }
     if args.version {
+        println!("HALLEY_CAPABILITY_TOUCHPAD_SCROLL_FACTOR_V1_7e9c2a31");
         println!(
             "halley {} (Halley API {})",
             env!("CARGO_PKG_VERSION"),

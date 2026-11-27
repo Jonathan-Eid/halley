@@ -770,7 +770,7 @@ where
     B: InputBackend,
     E: PointerAxisEvent<B>,
 {
-    axis_frame_filtered(event, true, true)
+    axis_frame_filtered(event, true, true, 1.0)
 }
 
 /// Builds a client-facing frame while omitting axes consumed by compositor
@@ -779,6 +779,7 @@ pub fn axis_frame_filtered<B, E>(
     event: &E,
     include_horizontal: bool,
     include_vertical: bool,
+    finger_scroll_factor: f64,
 ) -> AxisFrame
 where
     B: InputBackend,
@@ -791,11 +792,16 @@ where
         .amount(Axis::Vertical)
         .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.0);
 
+    let factor = if event.source() == AxisSource::Finger {
+        finger_scroll_factor
+    } else {
+        1.0
+    };
     let mut frame = AxisFrame::new(event.time()).source(event.source());
     if include_horizontal && horizontal != 0.0 {
         frame = frame
             .relative_direction(Axis::Horizontal, event.relative_direction(Axis::Horizontal))
-            .value(Axis::Horizontal, horizontal);
+            .value(Axis::Horizontal, horizontal * factor);
         if let Some(v120) = event.amount_v120(Axis::Horizontal) {
             frame = frame.v120(Axis::Horizontal, v120 as i32);
         }
@@ -803,7 +809,7 @@ where
     if include_vertical && vertical != 0.0 {
         frame = frame
             .relative_direction(Axis::Vertical, event.relative_direction(Axis::Vertical))
-            .value(Axis::Vertical, vertical);
+            .value(Axis::Vertical, vertical * factor);
         if let Some(v120) = event.amount_v120(Axis::Vertical) {
             frame = frame.v120(Axis::Vertical, v120 as i32);
         }
@@ -1504,7 +1510,7 @@ mod tests {
             vertical_direction: AxisRelativeDirection::Identical,
         };
 
-        let frame = axis_frame_filtered(&event, true, false);
+        let frame = axis_frame_filtered(&event, true, false, 1.0);
         assert_eq!(frame.axis, (-15.0, 0.0));
         assert_eq!(frame.v120, Some((-120, 0)));
     }
@@ -1624,6 +1630,36 @@ mod tests {
             |_| Some("zoom-out"),
         );
         assert!(after_reset.actions.is_empty());
+    }
+
+    #[test]
+    fn finger_scroll_factor_scales_both_axes_without_affecting_wheels() {
+        let mut event = TestAxisEvent {
+            source: AxisSource::Finger,
+            horizontal: Some(-4.0),
+            vertical: Some(6.0),
+            horizontal_v120: None,
+            vertical_v120: None,
+            horizontal_direction: AxisRelativeDirection::Inverted,
+            vertical_direction: AxisRelativeDirection::Identical,
+        };
+        let frame = axis_frame_filtered(&event, true, true, 2.0);
+        assert_eq!(frame.axis, (-8.0, 12.0));
+        assert_eq!(frame.relative_direction.0, AxisRelativeDirection::Inverted);
+        let frame = axis_frame_filtered(&event, true, true, 0.5);
+        assert_eq!(frame.axis, (-2.0, 3.0));
+        event.source = AxisSource::Wheel;
+        event.vertical_v120 = Some(120.0);
+        let frame = axis_frame_filtered(&event, true, true, 2.0);
+        assert_eq!(frame.axis, (-4.0, 6.0));
+        assert_eq!(frame.v120, Some((0, 120)));
+        event.source = AxisSource::Finger;
+        event.horizontal = Some(0.0);
+        event.vertical = Some(6.0);
+        event.vertical_v120 = None;
+        let frame = axis_frame_filtered(&event, true, false, 0.5);
+        assert_eq!(frame.stop, (true, false));
+        assert_eq!(frame.axis, (0.0, 0.0));
     }
 
     #[test]
