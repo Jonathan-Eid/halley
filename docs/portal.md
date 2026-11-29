@@ -3,7 +3,8 @@
 Halley's desktop portal is the safe bridge used by OBS, browsers, and chat
 applications when they ask to capture the desktop. The application does not
 choose a compositor surface directly. Halley opens its own modal chooser and
-returns only the source the user confirms.
+returns only the source the user confirms. The separately configured Nightfall
+exception below does not change the chooser for other apps.
 
 ## Choosing a source
 
@@ -77,6 +78,47 @@ Capture is consumer-driven. A compositor frame is produced only when PipeWire
 requests a buffer, at the negotiated rate up to 60 frames per second. There is
 no continuously refreshed full-output CPU cache or per-frame compositor
 connection.
+
+## Nightfall monitoring (opt-in)
+
+To approve unattended Nightfall monitor sharing, set these variables in the
+**Halley portal backend** service environment, not in the calling client:
+
+- `HALLEY_NIGHTFALL_CAPTURE_EXE`: absolute path to the trusted, native Nightfall
+  capture executable that opens the session bus connection. Do not allowlist an
+  interpreter, generic launcher, or executable writable by untrusted software.
+- `HALLEY_NIGHTFALL_CAPTURE_OUTPUTS`: comma-separated, case-sensitive physical
+  connector names, for example `DP-2,HDMI-A-1`. This is an allowlist, not a
+  priority order. Nightfall chooses an exact connector, even for its default.
+
+Both variables must be set. The feature requires Linux session-bus process-FD
+credentials (`GetConnectionCredentials` with `ProcessFD`) and local access to
+the native caller's `/proc/PID/exe`. Halley checks the sender's executable path
+and pinned file identity. Configure this only on a trusted local desktop;
+executable matching is not a sandbox or a defense against untrusted code that
+can control Nightfall or its D-Bus connection. Backend startup reads the
+settings; replacing the trusted executable invalidates authorization until the
+backend loads the replacement. Update the portal and compositor together.
+
+Client sequence, on **one D-Bus connection**:
+
+1. Call public `org.freedesktop.portal.ScreenCast.CreateSession` and wait for
+   the successful `Request.Response` with `session_handle` (returned as a
+   string; pass it as an object path below).
+2. Call `AuthorizeNightfallMonitor(o session_handle, s connector) → ()` on
+   `org.freedesktop.impl.portal.ScreenCast`, destination
+   `org.freedesktop.impl.portal.desktop.halley`, object
+   `/org/freedesktop/portal/desktop`. A denied or disabled authorization returns
+   `org.freedesktop.DBus.Error.AccessDenied`; do not proceed automatically.
+3. Within 30 seconds, use public `SelectSources` (`types=1`, `multiple=false`)
+   and wait for its successful response. It consumes authorization once. No
+   window, mixed, or multi-source request can use this exception. A locked
+   session or unavailable, ambiguous, or nonphysical output fails selection
+   rather than prompting or substituting another monitor.
+4. Use the normal public `Start` and `OpenPipeWireRemote` methods. The ordinary
+   screen sharing privacy rules still apply.
+
+To change monitors, close the old session and repeat with the new connector.
 
 ## Session routing
 

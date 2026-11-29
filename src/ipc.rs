@@ -664,6 +664,15 @@ pub fn handle_request<D: crate::session::SessionDriver>(
             crate::capture::request_source(app, request, reply);
             return;
         }
+        halley_ipc::Request::ResolvePhysicalMonitor { connector } => {
+            let source = crate::capture::resolve_physical_monitor(app, &connector);
+            halley_ipc::Response::Source(match source {
+                Some(source) => halley_ipc::SourceChooserResponse::Selected(source),
+                None => halley_ipc::SourceChooserResponse::Failed {
+                    message: "physical monitor is not available for capture".into(),
+                },
+            })
+        }
         halley_ipc::Request::CancelSourceChooser { request_handle } => {
             if crate::capture::cancel_portal(app, &request_handle) {
                 halley_ipc::Response::Ack

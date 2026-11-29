@@ -258,7 +258,7 @@ impl SourceChooser {
     }
 }
 
-fn monitor_source(
+pub(super) fn monitor_source(
     output_name: &str,
     geometry: Rectangle<i32, Logical>,
 ) -> halley_ipc::CaptureSource {

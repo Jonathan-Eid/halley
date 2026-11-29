@@ -1,5 +1,6 @@
 mod auth;
 mod compositor;
+mod nightfall;
 mod pipewire;
 mod screencast;
 mod screenshot;

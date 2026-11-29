@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Add opt-in, single-use authorization for Nightfall to select locally approved
+  physical monitor connectors without the portal chooser. Other apps still use
+  the normal chooser.
 - Add core geometry for projecting one Field onto independent output cameras
   and checking visibility across them. The compositor still presents each
   window on its assigned monitor.

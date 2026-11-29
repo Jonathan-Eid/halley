@@ -1,11 +1,15 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use zbus::blocking::Connection;
+use zbus::blocking::fdo::DBusProxy;
 use zbus::fdo;
 use zbus::interface;
 use zbus::message::Header;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+use crate::nightfall;
 
 const VERSION: u32 = 6;
 const AVAILABLE_SOURCE_TYPES: u32 = halley_ipc::SOURCE_MONITOR | halley_ipc::SOURCE_WINDOW;
@@ -21,6 +25,7 @@ pub struct ScreenCastInterface {
     connection: Connection,
     sessions: Arc<Mutex<crate::session::SessionStore>>,
     producer: Arc<crate::pipewire::Producer>,
+    nightfall: Option<Arc<nightfall::Policy>>,
 }
 
 impl ScreenCastInterface {
@@ -29,21 +34,14 @@ impl ScreenCastInterface {
             connection,
             sessions: Arc::new(Mutex::new(crate::session::SessionStore::default())),
             producer,
+            nightfall: nightfall::Policy::from_environment().map(Arc::new),
         }
     }
-    fn require_session(
-        &self,
-        handle: &OwnedObjectPath,
+    fn require_owner(
+        session: &crate::session::PortalSession,
         owner: &str,
         app_id: &str,
     ) -> fdo::Result<()> {
-        let sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| fdo::Error::Failed("session lock poisoned".into()))?;
-        let session = sessions
-            .get(handle.as_str())
-            .ok_or_else(|| fdo::Error::InvalidArgs("unknown session".into()))?;
         crate::auth::same_owner(owner, &session.owner)?;
         if session.app_id != app_id {
             return Err(fdo::Error::AccessDenied(
@@ -52,10 +50,69 @@ impl ScreenCastInterface {
         }
         Ok(())
     }
+
+    fn resolve_nightfall(
+        &self,
+        approval: nightfall::Approval,
+        owner: &str,
+        handle: &OwnedObjectPath,
+    ) -> Result<halley_ipc::CaptureSource, String> {
+        if approval.expired()
+            || !nightfall::matches_handle("request", handle.as_str(), &approval.sender)
+        {
+            return Err(
+                "Nightfall approval expired or request belongs to another connection".into(),
+            );
+        }
+        let policy = self
+            .nightfall
+            .as_ref()
+            .ok_or("Nightfall is not configured")?;
+        let bus = DBusProxy::new(&self.connection).map_err(|err| err.to_string())?;
+        nightfall::verify_frontend(&bus, owner).map_err(|err| err.to_string())?;
+        policy
+            .verify_client(&bus, &approval.sender)
+            .map_err(|err| err.to_string())?;
+        crate::compositor::resolve_physical_monitor(approval.connector)
+    }
 }
 
 #[interface(name = "org.freedesktop.impl.portal.ScreenCast")]
 impl ScreenCastInterface {
+    #[zbus(name = "AuthorizeNightfallMonitor")]
+    async fn authorize_nightfall_monitor(
+        &self,
+        session_handle: OwnedObjectPath,
+        connector: String,
+        #[zbus(header)] header: Header<'_>,
+    ) -> fdo::Result<()> {
+        let this = self.clone();
+        let sender = crate::auth::sender(header.sender())?;
+        blocking::unblock(move || {
+            let policy = this.nightfall.as_ref().ok_or_else(nightfall::denied)?;
+            let path = session_handle.as_str();
+            if !nightfall::matches_handle("session", path, &sender) {
+                return Err(nightfall::denied());
+            }
+            let (id, owner) = {
+                let sessions = this.sessions.lock().map_err(|_| nightfall::denied())?;
+                let session = sessions.get(path).ok_or_else(nightfall::denied)?;
+                (session.id.clone(), session.owner.clone())
+            };
+            let bus = DBusProxy::new(&this.connection).map_err(|_| nightfall::denied())?;
+            nightfall::verify_frontend(&bus, &owner)?;
+            let approval = policy.authorize(&bus, sender, connector)?;
+            let mut sessions = this.sessions.lock().map_err(|_| nightfall::denied())?;
+            let session = sessions.get_mut(path).ok_or_else(nightfall::denied)?;
+            if session.id != id || session.selection_started || session.nightfall.is_some() {
+                return Err(nightfall::denied());
+            }
+            session.nightfall = Some(approval);
+            Ok(())
+        })
+        .await
+    }
+
     async fn create_session(
         &self,
         handle: OwnedObjectPath,
@@ -111,53 +168,68 @@ impl ScreenCastInterface {
         // Keep IPC waits and object cleanup off that executor.
         blocking::unblock(move || {
             let owner = crate::auth::sender(sender.as_ref())?;
-            let _request = export_request(&this.connection, &handle, owner.as_str())?;
-            this.require_session(&session_handle, owner.as_str(), &app_id)?;
-            let source_types = extract_u32(&options, "types").unwrap_or(halley_ipc::SOURCE_MONITOR);
-            let supported = source_types & AVAILABLE_SOURCE_TYPES;
-            if supported == 0 || source_types & !AVAILABLE_SOURCE_TYPES != 0 {
-                return Ok((2, Vardict::new()));
-            }
-            let cursor_mode = match extract_u32(&options, "cursor_mode").unwrap_or(CURSOR_HIDDEN) {
-                CURSOR_HIDDEN => halley_ipc::CursorMode::Hidden,
-                CURSOR_EMBEDDED => halley_ipc::CursorMode::Embedded,
-                CURSOR_METADATA => halley_ipc::CursorMode::Metadata,
-                _ => return Ok((2, Vardict::new())),
-            };
+            let request = export_request(&this.connection, &handle, owner.as_str())?;
             let session_path = session_handle.to_string();
-            {
+            let (id, approval, supported, cursor_mode) = {
                 let mut sessions = this
                     .sessions
                     .lock()
                     .map_err(|_| fdo::Error::Failed("session store lock poisoned".to_string()))?;
-                let Some(session) = sessions.get_mut(&session_path) else {
+                let session = sessions
+                    .get_mut(&session_path)
+                    .ok_or_else(|| fdo::Error::InvalidArgs("unknown session".into()))?;
+                Self::require_owner(session, owner.as_str(), &app_id)?;
+                let source_types =
+                    extract_u32(&options, "types").unwrap_or(halley_ipc::SOURCE_MONITOR);
+                let supported = source_types & AVAILABLE_SOURCE_TYPES;
+                if supported == 0 || source_types & !AVAILABLE_SOURCE_TYPES != 0 {
                     return Ok((2, Vardict::new()));
-                };
+                }
+                let cursor_mode =
+                    match extract_u32(&options, "cursor_mode").unwrap_or(CURSOR_HIDDEN) {
+                        CURSOR_HIDDEN => halley_ipc::CursorMode::Hidden,
+                        CURSOR_EMBEDDED => halley_ipc::CursorMode::Embedded,
+                        CURSOR_METADATA => halley_ipc::CursorMode::Metadata,
+                        _ => return Ok((2, Vardict::new())),
+                    };
                 // A session owns at most one outstanding selection. Retain its
                 // request handle so closing the session also dismisses consent.
                 if session.pending_source.is_some() {
                     return Ok((2, Vardict::new()));
                 }
                 session.pending_source = Some(handle.to_string());
+                session.selection_started = true;
+                (
+                    session.id.clone(),
+                    session.nightfall.take(),
+                    supported,
+                    cursor_mode,
+                )
+            };
+            let approval = approval.filter(|_| wants_one_monitor(&options));
+            let is_nightfall = approval.is_some();
+            let response = match approval {
+                Some(approval) => this
+                    .resolve_nightfall(approval, owner.as_str(), &handle)
+                    .map(halley_ipc::SourceChooserResponse::Selected),
+                None => crate::compositor::choose_source(handle.to_string(), supported),
+            };
+            let mut sessions = this
+                .sessions
+                .lock()
+                .map_err(|_| fdo::Error::Failed("session store lock poisoned".to_string()))?;
+            let mut session = sessions
+                .get_mut(&session_path)
+                .filter(|session| session.id == id);
+            if let Some(session) = session.as_mut() {
+                session.pending_source = None;
             }
-            let response = crate::compositor::choose_source(handle.to_string(), supported);
-            {
-                let mut sessions = this
-                    .sessions
-                    .lock()
-                    .map_err(|_| fdo::Error::Failed("session store lock poisoned".to_string()))?;
-                if let Some(session) = sessions.get_mut(&session_path)
-                    && session.pending_source.as_deref() == Some(handle.as_str())
-                {
-                    session.pending_source = None;
-                }
+            if is_nightfall && request.closed.load(Ordering::SeqCst) {
+                return Ok((1, Vardict::new()));
             }
             match response {
                 Ok(halley_ipc::SourceChooserResponse::Selected(source)) => {
-                    let mut sessions = this.sessions.lock().map_err(|_| {
-                        fdo::Error::Failed("session store lock poisoned".to_string())
-                    })?;
-                    let Some(session) = sessions.get_mut(&session_path) else {
+                    let Some(session) = session else {
                         return Ok((2, Vardict::new()));
                     };
                     session.selected = Some(source);
@@ -166,7 +238,7 @@ impl ScreenCastInterface {
                 }
                 Ok(halley_ipc::SourceChooserResponse::Cancelled) => Ok((1, Vardict::new())),
                 Ok(halley_ipc::SourceChooserResponse::Failed { message }) | Err(message) => {
-                    eventline::warn!("source chooser failed: {message}");
+                    eventline::warn!("source selection failed: {message}");
                     Ok((2, Vardict::new()))
                 }
             }
@@ -192,15 +264,15 @@ impl ScreenCastInterface {
             let owner = crate::auth::sender(sender.as_ref())?;
             let _request = export_request(&this.connection, &handle, owner.as_str())?;
             let session_path = session_handle.to_string();
-            this.require_session(&session_handle, owner.as_str(), &app_id)?;
             let (source, cursor_mode) = {
                 let sessions = this
                     .sessions
                     .lock()
                     .map_err(|_| fdo::Error::Failed("session store lock poisoned".to_string()))?;
-                let Some(session) = sessions.get(&session_path) else {
-                    return Ok((2, Vardict::new()));
-                };
+                let session = sessions
+                    .get(&session_path)
+                    .ok_or_else(|| fdo::Error::InvalidArgs("unknown session".into()))?;
+                Self::require_owner(session, owner.as_str(), &app_id)?;
                 let Some(source) = session.selected.clone() else {
                     return Ok((2, Vardict::new()));
                 };
@@ -315,6 +387,7 @@ impl SessionInterface {
 struct RequestInterface {
     owner: String,
     handle: String,
+    closed: Arc<AtomicBool>,
 }
 
 #[interface(name = "org.freedesktop.impl.portal.Request")]
@@ -329,6 +402,7 @@ impl RequestInterface {
                 sender.as_ref().map(|name| name.as_str()).unwrap_or(""),
                 &this.owner,
             )?;
+            this.closed.store(true, Ordering::SeqCst);
             let _ = crate::compositor::cancel_source(this.handle.clone());
             Ok(())
         })
@@ -339,6 +413,7 @@ impl RequestInterface {
 struct RequestGuard {
     connection: Connection,
     handle: OwnedObjectPath,
+    closed: Arc<AtomicBool>,
 }
 impl Drop for RequestGuard {
     fn drop(&mut self) {
@@ -353,11 +428,13 @@ fn export_request(
     handle: &OwnedObjectPath,
     owner: &str,
 ) -> fdo::Result<RequestGuard> {
+    let closed = Arc::new(AtomicBool::new(false));
     if !connection.object_server().at(
         handle.clone(),
         RequestInterface {
             handle: handle.to_string(),
             owner: owner.into(),
+            closed: closed.clone(),
         },
     )? {
         return Err(fdo::Error::InvalidArgs("request already exists".into()));
@@ -365,6 +442,7 @@ fn export_request(
     Ok(RequestGuard {
         connection: connection.clone(),
         handle: handle.clone(),
+        closed,
     })
 }
 
@@ -373,6 +451,15 @@ fn extract_u32(dict: &Vardict, key: &str) -> Option<u32> {
         Value::U32(value) => Some(*value),
         _ => None,
     }
+}
+
+fn wants_one_monitor(options: &Vardict) -> bool {
+    options
+        .get("types")
+        .is_none_or(|value| matches!(&**value, Value::U32(halley_ipc::SOURCE_MONITOR)))
+        && options
+            .get("multiple")
+            .is_none_or(|value| matches!(&**value, Value::Bool(false)))
 }
 
 fn owned(value: Value<'_>) -> fdo::Result<OwnedValue> {
