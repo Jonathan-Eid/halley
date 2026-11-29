@@ -46,6 +46,47 @@ fn outputs() -> Space<Window> {
 }
 
 #[test]
+fn physical_monitor_selection_uses_live_geometry() {
+    let mut space = outputs();
+    let right = space
+        .outputs()
+        .find(|output| output.name() == "DP-2")
+        .unwrap()
+        .clone();
+    right.change_current_state(
+        None,
+        Some(Transform::_90),
+        Some(smithay::output::Scale::Integer(2)),
+        None,
+    );
+    space.map_output(&right, (-720, 93));
+    assert_eq!(
+        requests::monitor_capture_source(&space, "DP-2", |output| output == &right),
+        Some(halley_ipc::CaptureSource::Monitor {
+            name: "DP-2".into(),
+            x: -720,
+            y: 93,
+            width: 720,
+            height: 1280,
+        }),
+    );
+    assert_eq!(
+        requests::monitor_capture_source(&space, "dp-2", |_| true),
+        None
+    );
+    assert_eq!(
+        requests::monitor_capture_source(&space, "DP-2", |_| false),
+        None
+    );
+    let duplicate = output("DP-2", (640, 480).into());
+    space.map_output(&duplicate, (3000, 0));
+    assert_eq!(
+        requests::monitor_capture_source(&space, "DP-2", |output| output == &right),
+        None
+    );
+}
+
+#[test]
 fn explicit_region_stays_on_its_output_after_layout_updates_and_menu_return() {
     let mut space = outputs();
     let right = space

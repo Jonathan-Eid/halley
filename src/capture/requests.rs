@@ -340,6 +340,35 @@ pub(super) fn request_local_capture_with_options<D: SessionDriver>(
     begin_modal_capture(session);
 }
 
+pub fn resolve_physical_monitor<D: SessionDriver>(
+    session: &Session<D>,
+    connector: &str,
+) -> Option<halley_ipc::CaptureSource> {
+    if session.session_lock.active() {
+        return None;
+    }
+    monitor_capture_source(&session.wayland.space, connector, |output| {
+        session.driver.is_physical_output(output) && session.driver.capture_output_available(output)
+    })
+}
+
+pub(super) fn monitor_capture_source(
+    space: &Space<Window>,
+    connector: &str,
+    eligible: impl FnOnce(&smithay::output::Output) -> bool,
+) -> Option<halley_ipc::CaptureSource> {
+    let mut outputs = space.outputs().filter(|output| output.name() == connector);
+    let output = outputs.next()?;
+    if outputs.next().is_some() || !eligible(output) {
+        return None;
+    }
+    let geometry = space.output_geometry(output)?;
+    Some(super::source_chooser::monitor_source(
+        &output.name(),
+        geometry,
+    ))
+}
+
 pub fn request_source<D: SessionDriver>(
     session: &mut Session<D>,
     request: halley_ipc::SourceChooserRequest,

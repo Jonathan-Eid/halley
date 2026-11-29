@@ -8,6 +8,9 @@ All notable changes to this project will be documented in this file.
 - Add initial tablet-v2 tool routing, including pressure, output mapping, focus transitions, server-side titlebar interactions, recovery when output geometry becomes available, and pointer fallback that respects pointer locks and confinement.
   Tablet support remains experimental and is not ready for deployment.
 - Add `input.touchpad.scroll-factor` to adjust finger scrolling delivered to clients, with live reload.
+- Add opt-in, single-use authorization for Nightfall to select locally approved
+  physical monitor connectors without the portal chooser. Other apps still use
+  the normal chooser.
 - Add core geometry for projecting one Field onto independent output cameras
   and checking visibility across them. The compositor still presents each
   window on its assigned monitor.

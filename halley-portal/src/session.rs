@@ -8,6 +8,8 @@ pub struct PortalSession {
     pub selected: Option<halley_ipc::CaptureSource>,
     pub pending_source: Option<String>,
     pub cursor_mode: halley_ipc::CursorMode,
+    pub selection_started: bool,
+    pub nightfall: Option<crate::nightfall::Approval>,
 }
 
 #[derive(Default)]
@@ -34,6 +36,8 @@ impl SessionStore {
             selected: None,
             pending_source: None,
             cursor_mode: halley_ipc::CursorMode::Hidden,
+            selection_started: false,
+            nightfall: None,
         };
         self.sessions.insert(handle, session.clone());
         Ok(session)

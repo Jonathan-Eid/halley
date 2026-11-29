@@ -85,6 +85,10 @@ pub trait OutputDriver: crate::ipc::OutputInfoSource + 'static {
     fn capture_output_available(&self, output: &Output) -> bool {
         self.output_requires_lock_frame(output)
     }
+    /// Nested and synthetic outputs are not eligible for connector-based portal consent.
+    fn is_physical_output(&self, _output: &Output) -> bool {
+        false
+    }
     fn output_requires_lock_frame(&self, _output: &Output) -> bool {
         true
     }

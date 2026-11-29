@@ -262,6 +262,10 @@ impl super::OutputDriver for TtyDriver {
             .can_render_output(self.backend.output_dpms_enabled(output))
     }
 
+    fn is_physical_output(&self, output: &Output) -> bool {
+        self.backend.is_physical_output(output)
+    }
+
     fn output_requires_lock_frame(&self, output: &Output) -> bool {
         self.backend.output_dpms_enabled(output)
     }

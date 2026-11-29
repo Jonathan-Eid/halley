@@ -724,6 +724,34 @@ impl TtyBackend {
             .map(|entry| &entry.output)
     }
 
+    pub fn is_physical_output(&self, output: &Output) -> bool {
+        self.drm_outputs.iter().any(|entry| {
+            use connector::Interface;
+            &entry.output == output
+                && matches!(
+                    entry.connector.interface(),
+                    Interface::DisplayPort
+                        | Interface::EmbeddedDisplayPort
+                        | Interface::HDMIA
+                        | Interface::HDMIB
+                        | Interface::DVII
+                        | Interface::DVID
+                        | Interface::DVIA
+                        | Interface::VGA
+                        | Interface::LVDS
+                        | Interface::DSI
+                        | Interface::DPI
+                        | Interface::Composite
+                        | Interface::SVideo
+                        | Interface::Component
+                        | Interface::NinePinDIN
+                        | Interface::TV
+                        | Interface::SPI
+                        | Interface::USB
+                )
+        })
+    }
+
     pub fn output_dpms_enabled(&self, output: &Output) -> bool {
         if self.power_unavailable.contains(output) {
             return false;

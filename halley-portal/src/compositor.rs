@@ -50,6 +50,39 @@ pub fn choose_source(
     }
 }
 
+pub fn resolve_physical_monitor(connector: String) -> Result<halley_ipc::CaptureSource, String> {
+    let mut connection = connect()?;
+    connection
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .map_err(|err| format!("set monitor lookup timeout: {err}"))?;
+    let response = connection
+        .request(
+            &Request::ResolvePhysicalMonitor {
+                connector: connector.clone(),
+            },
+            &[],
+        )
+        .map_err(|err| format!("resolve compositor monitor: {err}"))?;
+    if !response.fds.is_empty() {
+        return Err("compositor returned unexpected monitor descriptors".into());
+    }
+    match response.response {
+        Response::Source(SourceChooserResponse::Selected(source)) => match &source {
+            halley_ipc::CaptureSource::Monitor {
+                name,
+                width,
+                height,
+                ..
+            } if name == &connector && *width > 0 && *height > 0 => Ok(source),
+            _ => Err("compositor returned a different or unusable monitor".into()),
+        },
+        Response::Source(SourceChooserResponse::Failed { message }) | Response::Error(message) => {
+            Err(message)
+        }
+        _ => Err("compositor did not return a physical monitor".into()),
+    }
+}
+
 pub fn cancel_source(request_handle: String) -> Result<(), String> {
     request_ack(Request::CancelSourceChooser { request_handle }, &[])
 }
