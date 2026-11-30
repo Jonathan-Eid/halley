@@ -89,9 +89,15 @@ To approve unattended Nightfall monitor sharing, set these variables in the
   interpreter, generic launcher, or executable writable by untrusted software.
 - `HALLEY_NIGHTFALL_CAPTURE_OUTPUTS`: comma-separated, case-sensitive physical
   connector names, for example `DP-2,HDMI-A-1`. This is an allowlist, not a
-  priority order. Nightfall chooses an exact connector, even for its default.
+  priority order by default. Nightfall requests an exact connector.
+- Optional `HALLEY_NIGHTFALL_CAPTURE_FALLBACK=active-physical`: explicitly permit
+  the trusted executable to capture one currently active physical monitor even
+  if its connector is not listed. Halley honors a live requested monitor first,
+  then tries live connectors from the list in configured order, then any other
+  live physical connector in name order. Virtual, disabled, and locked outputs
+  are not fallback targets. Other applications still need ordinary consent.
 
-Both variables must be set. The feature requires Linux session-bus process-FD
+Both required variables must be set. The feature requires Linux session-bus process-FD
 credentials (`GetConnectionCredentials` with `ProcessFD`) and local access to
 the native caller's `/proc/PID/exe`. Halley checks the sender's executable path
 and pinned file identity. Configure this only on a trusted local desktop;
@@ -112,9 +118,9 @@ Client sequence, on **one D-Bus connection**:
    `org.freedesktop.DBus.Error.AccessDenied`; do not proceed automatically.
 3. Within 30 seconds, use public `SelectSources` (`types=1`, `multiple=false`)
    and wait for its successful response. It consumes authorization once. No
-   window, mixed, or multi-source request can use this exception. A locked
-   session or unavailable, ambiguous, or nonphysical output fails selection
-   rather than prompting or substituting another monitor.
+   window, mixed, or multi-source request can use this exception. By default an
+   unavailable output fails selection; the opt-in above enables fallback. A
+   locked session or no usable physical output still fails selection.
 4. Use the normal public `Start` and `OpenPipeWireRemote` methods. The ordinary
    screen sharing privacy rules still apply.
 

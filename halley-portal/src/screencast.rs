@@ -73,7 +73,7 @@ impl ScreenCastInterface {
         policy
             .verify_client(&bus, &approval.sender)
             .map_err(|err| err.to_string())?;
-        crate::compositor::resolve_physical_monitor(approval.connector)
+        policy.resolve(&approval.connector)
     }
 }
 

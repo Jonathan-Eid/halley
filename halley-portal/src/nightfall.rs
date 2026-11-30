@@ -1,5 +1,4 @@
 //! Local, per-session consent for Nightfall's native monitor capture client.
-use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -16,7 +15,8 @@ const APPROVAL_TTL: Duration = Duration::from_secs(30);
 pub struct Policy {
     exe: PathBuf,
     executable: File,
-    connectors: HashSet<String>,
+    connectors: Vec<String>,
+    active_physical_fallback: bool,
 }
 
 #[derive(Clone)]
@@ -30,7 +30,9 @@ impl Policy {
     pub fn from_environment() -> Option<Self> {
         let configured = PathBuf::from(std::env::var_os("HALLEY_NIGHTFALL_CAPTURE_EXE")?);
         let outputs = std::env::var("HALLEY_NIGHTFALL_CAPTURE_OUTPUTS").ok()?;
-        let connectors: HashSet<_> = outputs
+        let active_physical_fallback =
+            std::env::var("HALLEY_NIGHTFALL_CAPTURE_FALLBACK").as_deref() == Ok("active-physical");
+        let connectors: Vec<_> = outputs
             .split(',')
             .map(str::trim)
             .filter(|name| !name.is_empty())
@@ -54,7 +56,18 @@ impl Policy {
             exe,
             executable,
             connectors,
+            active_physical_fallback,
         })
+    }
+
+    pub fn resolve(&self, connector: &str) -> Result<halley_ipc::CaptureSource, String> {
+        select_live_monitor(
+            connector,
+            &self.connectors,
+            self.active_physical_fallback,
+            crate::compositor::active_output_names,
+            crate::compositor::resolve_physical_monitor,
+        )
     }
 
     pub fn authorize(
@@ -63,7 +76,14 @@ impl Policy {
         sender: OwnedUniqueName,
         connector: String,
     ) -> fdo::Result<Approval> {
-        if !self.connectors.contains(&connector) {
+        if !self.connectors.contains(&connector)
+            && !(self.active_physical_fallback
+                && connector.len() <= 64
+                && !connector.is_empty()
+                && connector
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+        {
             return Err(denied());
         }
         self.verify_client(bus, &sender)?;
@@ -106,6 +126,36 @@ impl Policy {
     }
 }
 
+fn select_live_monitor<T>(
+    requested: &str,
+    preferred: &[String],
+    fallback: bool,
+    active_outputs: impl FnOnce() -> Result<Vec<String>, String>,
+    resolve: impl Fn(String) -> Result<T, String>,
+) -> Result<T, String> {
+    let original = resolve(requested.to_owned());
+    if original.is_ok() || !fallback {
+        return original;
+    }
+    let mut active = active_outputs()?;
+    active.sort_unstable();
+    active.dedup();
+    for name in preferred
+        .iter()
+        .filter(|name| active.contains(name))
+        .chain(active.iter().filter(|name| !preferred.contains(name)))
+    {
+        if name != requested {
+            // The compositor validates physical output type, geometry and lock state.
+            if let Ok(source) = resolve(name.clone()) {
+                eventline::info!("Nightfall monitor {requested} unavailable; using {name}");
+                return Ok(source);
+            }
+        }
+    }
+    original
+}
+
 impl Approval {
     pub fn expired(&self) -> bool {
         self.issued.elapsed() >= APPROVAL_TTL
@@ -138,4 +188,42 @@ pub fn matches_handle(kind: &str, handle: &str, sender: &OwnedUniqueName) -> boo
 
 pub fn denied() -> fdo::Error {
     fdo::Error::AccessDenied("Nightfall monitor authorization denied".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renamed_output_falls_back_to_one_live_physical_display_only_when_enabled() {
+        let names = || Ok(vec!["Virtual-1".into(), "DP-5".into(), "eDP-1".into()]);
+        let resolve = |name: String| match name.as_str() {
+            "DP-5" | "eDP-1" => Ok(name),
+            _ => Err("not a live physical monitor".into()),
+        };
+        let preferred = ["DP-4".into(), "eDP-1".into()];
+        assert!(select_live_monitor("DP-3", &preferred, false, names, resolve).is_err());
+        assert_eq!(
+            select_live_monitor("DP-3", &preferred, true, names, resolve).unwrap(),
+            "eDP-1"
+        );
+        assert_eq!(
+            select_live_monitor("DP-3", &["DP-4".into()], true, names, resolve).unwrap(),
+            "DP-5"
+        );
+        assert_eq!(
+            select_live_monitor("DP-5", &preferred, true, names, resolve).unwrap(),
+            "DP-5"
+        );
+        assert!(
+            select_live_monitor(
+                "DP-3",
+                &preferred,
+                true,
+                || Ok(vec!["Virtual-1".into()]),
+                resolve
+            )
+            .is_err()
+        );
+    }
 }
