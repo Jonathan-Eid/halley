@@ -283,7 +283,7 @@ impl Pointer {
                 );
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let Some(bounds) = desktop_bounds(&outputs) else {
+                let Some(bounds) = absolute_pointer_bounds(&outputs) else {
                     return;
                 };
                 let pos = event.position_transformed(bounds.size) + bounds.loc.to_f64();
@@ -829,6 +829,20 @@ fn desktop_bounds(outputs: &[Rectangle<i32, Logical>]) -> Option<Rectangle<i32, 
     outputs.iter().copied().reduce(Rectangle::merge)
 }
 
+/// The desktop area an absolute pointer device spans: the outputs' bounds,
+/// extended to include the origin. Remote-input hosts and VM tablets
+/// normalise positions over 0..max (GNOME and KWin layouts always start at
+/// the origin), so a layout whose outputs all sit right of or below it must
+/// still map from there or every position lands toward the far edge.
+fn absolute_pointer_bounds(outputs: &[Rectangle<i32, Logical>]) -> Option<Rectangle<i32, Logical>> {
+    let bounds = desktop_bounds(outputs)?;
+    let origin = Point::<i32, Logical>::from((0, 0));
+    let loc = Point::from((bounds.loc.x.min(origin.x), bounds.loc.y.min(origin.y)));
+    let right = (bounds.loc.x + bounds.size.w).max(origin.x);
+    let bottom = (bounds.loc.y + bounds.size.h).max(origin.y);
+    Some(Rectangle::new(loc, (right - loc.x, bottom - loc.y).into()))
+}
+
 /// Relative devices cannot accumulate motion inside a gap: clamping every
 /// event to the old edge would pin the pointer there forever. Cross to the
 /// nearest display along the exited edge, keeping the perpendicular coordinate
@@ -945,8 +959,8 @@ mod tests {
     use smithay::utils::Rectangle;
 
     use super::{
-        WheelAccumulator, WindowHitKind, axis_frame, axis_frame_filtered, clamp_to_outputs,
-        decoration_hit_at, desktop_bounds, exclusive_pointer_member_is_allowed,
+        WheelAccumulator, WindowHitKind, absolute_pointer_bounds, axis_frame, axis_frame_filtered,
+        clamp_to_outputs, decoration_hit_at, desktop_bounds, exclusive_pointer_member_is_allowed,
         presentation_stack_key, process_wheel_bindings, visual_bounds_required, wheel_delta_v120,
         wheel_direction,
     };
@@ -1461,6 +1475,33 @@ mod tests {
                 "{position:?}"
             );
         }
+    }
+
+    #[test]
+    fn absolute_pointer_space_starts_at_the_desktop_origin() {
+        // Remote-input hosts (Sunshine/Vibepollo, VNC, VM tablets) normalise
+        // absolute positions over 0..max like GNOME and KWin, whose layouts
+        // always start at the origin. A lone laptop panel left at x=5400 must
+        // not squeeze that space into the panel's right edge.
+        let panel = [Rectangle::new((5400, 25).into(), (1920, 1200).into())];
+        assert_eq!(
+            absolute_pointer_bounds(&panel),
+            Some(Rectangle::new((0, 0).into(), (7320, 1225).into()))
+        );
+        assert_eq!(
+            absolute_pointer_bounds(&configured_outputs()),
+            Some(Rectangle::new((0, 0).into(), (4480, 1440).into()))
+        );
+        // Layouts reaching left of or above the origin keep their full extent.
+        let negative = [
+            Rectangle::new((-1920, -100).into(), (1920, 1080).into()),
+            Rectangle::new((0, 0).into(), (2560, 1440).into()),
+        ];
+        assert_eq!(
+            absolute_pointer_bounds(&negative),
+            Some(Rectangle::new((-1920, -100).into(), (4480, 1540).into()))
+        );
+        assert_eq!(absolute_pointer_bounds(&[]), None);
     }
 
     #[test]
