@@ -363,10 +363,17 @@ pub(super) fn monitor_capture_source(
         return None;
     }
     let geometry = space.output_geometry(output)?;
-    Some(super::source_chooser::monitor_source(
-        &output.name(),
-        geometry,
-    ))
+    // The stream carries rendered pixels, so its size is the output's
+    // physical (transformed mode) size, not its scaled logical geometry.
+    // This matches the interactive chooser and what with_monitor_scene
+    // renders; a logical size makes every frame of a scaled output fail.
+    let mut source = super::source_chooser::monitor_source(&output.name(), geometry);
+    if let halley_ipc::CaptureSource::Monitor { width, height, .. } = &mut source {
+        let size = crate::render::output_physical_size(output);
+        *width = size.w;
+        *height = size.h;
+    }
+    Some(source)
 }
 
 pub fn request_source<D: SessionDriver>(

@@ -66,8 +66,10 @@ fn physical_monitor_selection_uses_live_geometry() {
             name: "DP-2".into(),
             x: -720,
             y: 93,
-            width: 720,
-            height: 1280,
+            // Stream size is the rendered buffer size (rotated mode pixels),
+            // matching what with_monitor_scene renders and the chooser path.
+            width: 1440,
+            height: 2560,
         }),
     );
     assert_eq!(
@@ -83,6 +85,41 @@ fn physical_monitor_selection_uses_live_geometry() {
     assert_eq!(
         requests::monitor_capture_source(&space, "DP-2", |output| output == &right),
         None
+    );
+}
+
+#[test]
+fn physical_monitor_selection_reports_physical_size_for_fractional_scale() {
+    // A 2880x1800 laptop panel at 150% has a 1920x1200 logical geometry. The
+    // trusted capture stream must still negotiate the full panel resolution,
+    // or every frame is rejected with "selected output size changed".
+    let panel = output("eDP-1", (2880, 1800).into());
+    panel.change_current_state(
+        None,
+        None,
+        Some(smithay::output::Scale::Fractional(1.5)),
+        None,
+    );
+    let mut space = Space::default();
+    space.map_output(&panel, (5400, 25));
+    assert_eq!(
+        space.output_geometry(&panel).unwrap().size,
+        (1920, 1200).into()
+    );
+    let source = requests::monitor_capture_source(&space, "eDP-1", |_| true).unwrap();
+    assert_eq!(
+        source,
+        halley_ipc::CaptureSource::Monitor {
+            name: "eDP-1".into(),
+            x: 5400,
+            y: 25,
+            width: 2880,
+            height: 1800,
+        },
+    );
+    assert_eq!(
+        crate::render::output_physical_size(&panel),
+        (source.width(), source.height()).into(),
     );
 }
 
