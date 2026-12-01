@@ -549,6 +549,13 @@ impl<D: SessionDriver> Session<D> {
         if nodes_redraw {
             crate::nodes::reconcile_landmarks(self, None);
         }
+        if decorations_changed {
+            self.pointer.resize_motion = Default::default();
+            super::input::motion::refresh_resize_assist_hover(
+                self,
+                crate::frame_clock::monotonic_now(),
+            );
+        }
         if redraw
             || nodes_redraw
             || bearings_redraw

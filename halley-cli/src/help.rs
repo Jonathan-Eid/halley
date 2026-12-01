@@ -94,8 +94,10 @@ Usage:
   halleyctl config verify
   halleyctl config verify -c PATH
   halleyctl config verify --config PATH
+  halleyctl config resize-assist
 
 `edit` uses $VISUAL, then $EDITOR, and falls back to vi.
+`resize-assist` prints the running compositor’s effective settings as JSON.
 ";
 
 pub const NODE_HELP: &str = "\

@@ -94,6 +94,86 @@ impl Default for Titlebars {
     }
 }
 
+/// Extra pointer hit area in output-logical pixels, independent of Field zoom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResizeAssist {
+    pub enabled: bool,
+    pub outside_px: u16,
+    pub corner_px: u16,
+    pub velocity_px: u16,
+    pub dwell_ms: u16,
+}
+
+impl Default for ResizeAssist {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            outside_px: 6,
+            corner_px: 18,
+            velocity_px: 10,
+            dwell_ms: 1000,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct DecorationsParseError(String);
+
+impl std::fmt::Display for DecorationsParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DecorationsParseError {}
+
+fn parse_resize_assist(config: &RuneConfig) -> Result<ResizeAssist, DecorationsParseError> {
+    let defaults = ResizeAssist::default();
+    let width = |path, default, max| -> Result<u16, DecorationsParseError> {
+        Ok(config
+            .get_optional::<i64>(path)
+            .map_err(|error| DecorationsParseError(format!("{path}: {error}")))?
+            .unwrap_or(i64::from(default))
+            .clamp(0, max) as u16)
+    };
+    let enabled = "decorations.resize-assist.enabled";
+    Ok(ResizeAssist {
+        enabled: config
+            .get_optional::<bool>(enabled)
+            .map_err(|error| DecorationsParseError(format!("{enabled}: {error}")))?
+            .unwrap_or(defaults.enabled),
+        outside_px: width(
+            "decorations.resize-assist.outside-px",
+            defaults.outside_px,
+            24,
+        )?,
+        corner_px: width(
+            "decorations.resize-assist.corner-px",
+            defaults.corner_px,
+            48,
+        )?,
+        velocity_px: width(
+            "decorations.resize-assist.velocity-px",
+            defaults.velocity_px,
+            24,
+        )?,
+        dwell_ms: width(
+            "decorations.resize-assist.dwell-ms",
+            defaults.dwell_ms,
+            5000,
+        )?,
+    })
+}
+
+pub(crate) fn parse_decorations_checked(
+    config: &RuneConfig,
+) -> Result<Decorations, DecorationsParseError> {
+    Ok(Decorations {
+        resize_assist: parse_resize_assist(config)?,
+        ..parse_decoration_style(config)
+    })
+}
+
 /// Primary compositor window styling.
 ///
 /// The radius describes the client-content corner. The renderer grows the
@@ -107,6 +187,7 @@ pub struct Decorations {
     pub border_color_focused: BorderColor,
     pub border_color_unfocused: BorderColor,
     pub resize_using_border: bool,
+    pub resize_assist: ResizeAssist,
     pub screencast_indicator_size: i32,
     pub screencast_indicator_color: BorderColor,
     pub titlebars: Titlebars,
@@ -129,6 +210,7 @@ impl Default for Decorations {
                 b: 0x59 as f32 / 255.0,
             },
             resize_using_border: true,
+            resize_assist: ResizeAssist::default(),
             screencast_indicator_size: 4,
             screencast_indicator_color: BorderColor {
                 r: 0.94,
@@ -149,6 +231,13 @@ impl Default for Decorations {
 /// spelling alias rather than a case convention though, so that part still
 /// needs both paths tried explicitly, same as old halley did.
 pub fn parse_decorations(config: &RuneConfig) -> Decorations {
+    Decorations {
+        resize_assist: parse_resize_assist(config).unwrap_or_default(),
+        ..parse_decoration_style(config)
+    }
+}
+
+fn parse_decoration_style(config: &RuneConfig) -> Decorations {
     let defaults = Decorations::default();
 
     let border_width_px = config
@@ -258,6 +347,7 @@ pub fn parse_decorations(config: &RuneConfig) -> Decorations {
             "decorations.resize-using-border",
             defaults.resize_using_border,
         ),
+        resize_assist: defaults.resize_assist,
         screencast_indicator_size: config
             .get_or(
                 "decorations.screencast-indicator.size",

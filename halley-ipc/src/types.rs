@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 /// the end of `Request`/`Response` silently breaks wire-compatibility with
 /// a differently-versioned build - worth remembering as this grows, not
 /// solved here (this first pass has nothing to negotiate against yet).
-pub const HALLEY_IPC_VERSION: u32 = 30;
+pub const HALLEY_IPC_VERSION: u32 = 31;
 pub const HALLEY_API_VERSION: u32 = 1;
 
 /// A request from `halleyctl`, the portal backend, or another local client.
@@ -60,6 +60,8 @@ pub enum Request {
     ResolvePhysicalMonitor {
         connector: String,
     },
+    ResizeAssist,
+    ResizeAssistV2,
 }
 
 /// Manual session persistence requests. A snapshot records the flat Field
@@ -95,6 +97,8 @@ pub enum Response {
     TrailList(TrailListResponse),
     SessionSaved { path: String, windows: usize },
     SessionLoaded { windows: usize },
+    ResizeAssist(ResizeAssistInfo),
+    ResizeAssistV2(ResizeAssistInfo, u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -802,4 +806,15 @@ pub struct ModeInfo {
 pub struct VersionInfo {
     pub version: String,
     pub ipc_protocol: u32,
+}
+
+/// Effective resize-assist settings from the running compositor.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResizeAssistInfo {
+    pub config_path: Option<String>,
+    pub border_resize: bool,
+    pub enabled: bool,
+    pub outside_px: u16,
+    pub corner_px: u16,
+    pub velocity_px: u16,
 }

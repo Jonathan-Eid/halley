@@ -8,6 +8,20 @@ use smithay::utils::{Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::seat::WaylandFocus;
 use std::time::Duration;
 
+pub(crate) fn window_resize_blocked(
+    nodes: &crate::nodes::NodesState,
+    clusters: &crate::clusters::ClusterSystem,
+    maximize: &crate::presentation::maximize::FieldMaximizeManager,
+    surface: Option<&WlSurface>,
+) -> bool {
+    surface.is_some_and(|surface| {
+        maximize.contains(surface)
+            || nodes.id_for_surface(surface).is_some_and(|id| {
+                clusters.active_layout_for_member(id).is_some() || nodes.user_pinned(clusters, id)
+            })
+    })
+}
+
 #[derive(Clone, Debug)]
 pub enum ClusterWindowDragKind {
     Layout(halley_core::cluster::layout::ClusterWorkspaceLayoutKind),

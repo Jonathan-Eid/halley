@@ -59,23 +59,7 @@ pub(crate) fn node_user_pinned<D: SessionDriver>(
     session: &Session<D>,
     id: halley_core::field::NodeId,
 ) -> bool {
-    if session.clusters.cluster_for_member(id).is_some() {
-        return false;
-    }
-    session
-        .clusters
-        .cluster_for_core(id)
-        .and_then(|cluster| session.clusters.registry().cluster(cluster))
-        .map_or_else(
-            || {
-                session
-                    .nodes
-                    .field()
-                    .node(id)
-                    .is_some_and(|node| node.pinned)
-            },
-            |cluster| cluster.pinned,
-        )
+    session.nodes.user_pinned(&session.clusters, id)
 }
 
 pub(crate) fn set_node_user_pinned<D: SessionDriver>(
@@ -122,6 +106,7 @@ pub(super) fn toggle_focused_pin<D: SessionDriver>(
     }
     session.nodes.clear_decay(id);
     session.nodes.clear_direct_motion(id);
+    super::input::motion::refresh_resize_assist_hover(session, crate::frame_clock::monotonic_now());
     session.request_redraw();
     true
 }

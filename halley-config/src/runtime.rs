@@ -10,10 +10,9 @@ use crate::{
     InputParseError, Keybinds, LaunchConfigError, LayerRule, NodeParseError, Nodes, OutputConfig,
     OverlayParseError, Overlays, Physics, Screenshot, Trail, WindowRule, WindowRuleParseError,
     parse_animations, parse_autostart, parse_background, parse_bearings, parse_clusters,
-    parse_cursor, parse_debug, parse_decay, parse_decorations, parse_effects, parse_env,
-    parse_field_checked, parse_font, parse_input, parse_keybinds, parse_nodes_checked,
-    parse_overlays_checked, parse_physics, parse_rules, parse_screenshot, parse_trail,
-    parse_view_checked,
+    parse_cursor, parse_debug, parse_decay, parse_effects, parse_env, parse_field_checked,
+    parse_font, parse_input, parse_keybinds, parse_nodes_checked, parse_overlays_checked,
+    parse_physics, parse_rules, parse_screenshot, parse_trail, parse_view_checked,
 };
 use crate::{ViewConfig, ViewParseError};
 
@@ -59,6 +58,7 @@ pub enum RuntimeConfigError {
     Effects(EffectsParseError),
     Field(FieldParseError),
     Background(BackgroundParseError),
+    Decorations(crate::DecorationsParseError),
     Rule(WindowRuleParseError),
 }
 
@@ -75,6 +75,7 @@ impl fmt::Display for RuntimeConfigError {
             Self::Effects(err) => write!(f, "{err}"),
             Self::Field(err) => write!(f, "{err}"),
             Self::Background(err) => write!(f, "{err}"),
+            Self::Decorations(err) => write!(f, "{err}"),
             Self::Rule(err) => write!(f, "{err}"),
         }
     }
@@ -155,7 +156,8 @@ pub fn parse_runtime_config(config: &RuneConfig) -> Result<RuntimeConfig, Runtim
         env: parse_env(config)?,
         autostart: parse_autostart(config)?,
         keybinds: parse_keybinds(config)?,
-        decorations: parse_decorations(config),
+        decorations: crate::decorations::parse_decorations_checked(config)
+            .map_err(RuntimeConfigError::Decorations)?,
         background: parse_background(config)?,
         window_rules: rules.windows,
         layer_rules: rules.layers,
@@ -199,6 +201,20 @@ pub fn load_runtime_config_diagnostic_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_non_numeric_resize_assist_width() {
+        let config = RuneConfig::from_str(
+            "keybinds:\nend\ndecorations:\n  resize-assist:\n    outside-px \"wide\"\n  end\nend\n",
+        )
+        .unwrap();
+        let error = parse_runtime_config(&config).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("decorations.resize-assist.outside-px")
+        );
+    }
 
     #[test]
     fn parses_all_supported_sections_as_one_snapshot() {

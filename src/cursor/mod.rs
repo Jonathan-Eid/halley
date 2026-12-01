@@ -28,9 +28,23 @@ pub(crate) enum OverrideSource {
     Modal,
 }
 
+#[derive(Clone, Copy)]
+enum HoverCursor {
+    Standard(CursorIcon),
+    ResizeAssist(CursorIcon, Option<Duration>),
+}
+
+impl HoverCursor {
+    fn icon(self) -> CursorIcon {
+        match self {
+            Self::Standard(icon) | Self::ResizeAssist(icon, _) => icon,
+        }
+    }
+}
+
 #[derive(Default)]
 struct CursorOverrides {
-    hover: Option<CursorIcon>,
+    hover: Option<HoverCursor>,
     grab: Option<CursorIcon>,
     modal: Option<CursorIcon>,
 }
@@ -38,7 +52,7 @@ struct CursorOverrides {
 impl CursorOverrides {
     fn get(&self, source: OverrideSource) -> Option<CursorIcon> {
         match source {
-            OverrideSource::Hover => self.hover,
+            OverrideSource::Hover => self.hover.map(HoverCursor::icon),
             OverrideSource::Grab => self.grab,
             OverrideSource::Modal => self.modal,
         }
@@ -46,7 +60,7 @@ impl CursorOverrides {
 
     fn set(&mut self, source: OverrideSource, icon: Option<CursorIcon>) {
         match source {
-            OverrideSource::Hover => self.hover = icon,
+            OverrideSource::Hover => self.hover = icon.map(HoverCursor::Standard),
             OverrideSource::Grab => {
                 if icon.is_some() {
                     // The hit-test that produced a hover shape is stale as
@@ -63,7 +77,7 @@ impl CursorOverrides {
         if modal_fallback.is_some() {
             return self.modal.or(modal_fallback);
         }
-        self.modal.or(self.grab).or(self.hover)
+        self.modal.or(self.grab).or(self.get(OverrideSource::Hover))
     }
 
     fn any(&self) -> bool {
@@ -106,6 +120,11 @@ pub struct CursorManager {
 }
 
 impl CursorManager {
+    #[cfg(test)]
+    pub(crate) fn test_hover_icon(&self) -> Option<CursorIcon> {
+        self.overrides.get(OverrideSource::Hover)
+    }
+
     pub fn new(config: &halley_config::Cursor) -> Self {
         Self {
             theme_name: config.theme.clone(),
@@ -278,11 +297,31 @@ impl CursorManager {
         icon: Option<CursorIcon>,
     ) -> bool {
         let before = self.overrides.resolve(None);
-        if self.overrides.get(source) == icon {
+        if self.overrides.get(source) == icon
+            && (source != OverrideSource::Hover || !self.has_resize_assist_hover())
+        {
             return false;
         }
         self.overrides.set(source, icon);
         before != self.overrides.resolve(None)
+    }
+
+    pub(crate) fn set_resize_assist_hover(
+        &mut self,
+        icon: CursorIcon,
+        expires_at: Option<Duration>,
+    ) -> bool {
+        let before = self.overrides.resolve(None);
+        self.overrides.hover = Some(HoverCursor::ResizeAssist(icon, expires_at));
+        before != self.overrides.resolve(None)
+    }
+
+    pub(crate) fn has_resize_assist_hover(&self) -> bool {
+        matches!(self.overrides.hover, Some(HoverCursor::ResizeAssist(..)))
+    }
+
+    pub(crate) fn resize_assist_hover_expires_at(&self, deadline: Duration) -> bool {
+        matches!(self.overrides.hover, Some(HoverCursor::ResizeAssist(_, Some(at))) if at == deadline)
     }
 
     pub(crate) fn clear_overrides(&mut self) -> bool {
@@ -331,6 +370,25 @@ mod tests {
         assert_eq!(manager.overrides.resolve(None), Some(CursorIcon::Text));
         manager.set_override(OverrideSource::Modal, None);
         assert_eq!(manager.overrides.resolve(None), Some(CursorIcon::Grabbing));
+    }
+
+    #[test]
+    fn expiring_resize_hover_never_clears_a_replacement_hover() {
+        let mut manager = CursorManager::new(&halley_config::Cursor::default());
+        let deadline = Duration::from_millis(170);
+        manager.set_resize_assist_hover(CursorIcon::EwResize, Some(deadline));
+        assert!(!manager.resize_assist_hover_expires_at(Duration::from_millis(160)));
+        assert!(manager.resize_assist_hover_expires_at(deadline));
+
+        manager.set_resize_assist_hover(CursorIcon::EwResize, None);
+        assert!(manager.has_resize_assist_hover());
+        assert!(!manager.resize_assist_hover_expires_at(deadline));
+
+        manager.set_resize_assist_hover(CursorIcon::EwResize, Some(deadline));
+        manager.set_override(OverrideSource::Hover, Some(CursorIcon::EwResize));
+        assert!(!manager.has_resize_assist_hover());
+        assert!(!manager.resize_assist_hover_expires_at(deadline));
+        assert_eq!(manager.overrides.resolve(None), Some(CursorIcon::EwResize));
     }
 
     #[test]

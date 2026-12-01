@@ -375,6 +375,39 @@ impl Client {
             other => Err(unexpected("config path", other)),
         }
     }
+    /// Read the current compositor values, including options supplied by includes.
+    pub fn resize_assist(&self) -> Result<crate::ResizeAssistInfo> {
+        if !self
+            .server_info()
+            .capabilities
+            .iter()
+            .any(|capability| capability == "resize-assist-v1")
+        {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "the running compositor does not support resize assist",
+            ));
+        }
+        match self.request(halley_ipc::Request::ResizeAssist)? {
+            halley_ipc::Response::ResizeAssist(info) => Ok(info),
+            other => Err(unexpected("resize assist settings", other)),
+        }
+    }
+    /// Read resize settings and the effective dwell delay (absent on v1 compositors).
+    pub fn resize_assist_with_dwell(&self) -> Result<(crate::ResizeAssistInfo, Option<u16>)> {
+        if !self
+            .server_info()
+            .capabilities
+            .iter()
+            .any(|cap| cap == "resize-assist-v2")
+        {
+            return self.resize_assist().map(|info| (info, None));
+        }
+        match self.request(halley_ipc::Request::ResizeAssistV2)? {
+            halley_ipc::Response::ResizeAssistV2(info, dwell_ms) => Ok((info, Some(dwell_ms))),
+            other => Err(unexpected("resize assist settings with dwell", other)),
+        }
+    }
     pub fn reload_config(&self) -> Result<()> {
         self.ack(halley_ipc::Request::ConfigReload)
     }

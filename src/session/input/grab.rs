@@ -42,18 +42,12 @@ pub(crate) fn begin_window_resize<D: SessionDriver>(
     serial: smithay::utils::Serial,
 ) -> bool {
     let surface = window.wl_surface();
-    if surface
-        .as_ref()
-        .is_some_and(|surface| session.maximize.contains(surface.as_ref()))
-        || surface
-            .as_ref()
-            .and_then(|surface| session.nodes.id_for_surface(surface.as_ref()))
-            .is_some_and(|id| session.clusters.active_layout_for_member(id).is_some())
-        || surface
-            .as_ref()
-            .and_then(|surface| session.nodes.id_for_surface(surface.as_ref()))
-            .is_some_and(|id| node_user_pinned(session, id))
-    {
+    if crate::input::grab::window_resize_blocked(
+        &session.nodes,
+        &session.clusters,
+        &session.maximize,
+        surface.as_deref(),
+    ) {
         return false;
     }
     settle_window_movement(session, window);

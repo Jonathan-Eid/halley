@@ -13,6 +13,13 @@ decorations:
   end
 
   resize-using-border true
+  resize-assist:
+    enabled true
+    outside-px 6
+    corner-px 18
+    velocity-px 10
+    dwell-ms 1000
+  end
 
   titlebars:
     enabled true
@@ -41,9 +48,35 @@ Setting `radius` to `0` restores square corners. Setting `size` to `0` hides the
 border while retaining rounded client content.
 
 `resize-using-border` lets a managed window be resized by left-dragging its
-outer edge or corner. The pointer uses an eight-pixel minimum on-screen grab
-band, so thin and hidden borders remain usable. Set it to `false` to keep only
-the compositor's modifier-based resize gesture.
+outer edge or corner. The visible border owns its rendered width, with a
+three-pixel strip when no border is drawn. Set it to `false` to keep only the
+compositor's modifier-based resize gesture.
+
+`resize-assist` adds forgiveness without widening the strip into app content:
+
+- `outside-px` (0–24) adds a grab area just outside the frame. Real window
+  surfaces, titlebar buttons, popups, layers, and shell controls take priority.
+  The plain left `pan-field` binding still pans on empty Field, but a resize
+  target wins when both apply. Other pointer bindings keep their priority.
+- `corner-px` (0–48) extends the diagonal targets along the perimeter. It does
+  not change the thickness of the strip. Zero keeps the original corner reach.
+- `velocity-px` (0–24) caps the extra padding earned by recent pointer motion
+  toward an edge. Fast approaches can catch the frame from either direction,
+  including a small overshoot. Moving parallel to or away from an edge does not
+  earn a boost unless the motion crossed the actual side of the frame, not
+  its extension beyond a corner. Zero turns the boost off.
+- `dwell-ms` (0–5000, default 1000) grants extra outside padding when the
+  pointer pauses near a frame. The bonus matches `outside-px` up to 12 pixels,
+  does not stack with the speed boost, and resets when the pointer moves away.
+  Zero disables the dwell bonus. It never starts a resize without a press.
+- `enabled false` restores the original hit area without disabling border resize.
+
+These widths are measured in logical screen pixels and do not shrink with
+Field zoom. Resize assist is for mouse and touchpad pointer input and does not
+extend the grab area of fullscreen, maximized, tiled, or pinned windows. Existing
+pointer grabs and constraints retain priority. Changes apply on reload;
+`halleyctl config resize-assist` reports the live values on compositors that
+advertise the `resize-assist-v1` IPC capability (`resize-assist-v2` also reports `dwell_ms`).
 
 An enabled titlebar supplies the top edge of a server-decorated window. The
 border then paints only its left, right, and bottom edges. `titlebars.radius`
@@ -55,7 +88,7 @@ pixels and overrides the global `font.size` only for window titles; when omitted
 titles continue to inherit the global size.
 
 The titlebar's outer top edge and corners participate in border resizing.
-On resizable floating windows, the outermost eight screen pixels take priority
+On resizable floating windows, up to eight screen pixels take priority
 over an overlapping titlebar button, leaving the button interior clickable.
 When border resizing is disabled or unavailable, buttons retain their full
 hitboxes. The rest of the titlebar keeps its existing move and double-click

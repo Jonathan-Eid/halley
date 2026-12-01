@@ -83,6 +83,7 @@ pub enum Action {
     PortalHelp,
     ConfigEdit(Option<PathBuf>),
     ConfigVerify(Option<PathBuf>),
+    ConfigResizeAssist,
     ConfigHelp,
     Basics,
     BasicsHelp,
@@ -242,6 +243,13 @@ fn parse_config(args: &[String]) -> Result<Action, String> {
     };
     if command == "-h" || command == "--help" {
         return Ok(Action::ConfigHelp);
+    }
+    if command == "resize-assist" {
+        return match &args[1..] {
+            [] => Ok(Action::ConfigResizeAssist),
+            [flag] if flag == "-h" || flag == "--help" => Ok(Action::ConfigHelp),
+            _ => Err("config resize-assist does not take arguments".to_string()),
+        };
     }
     if command != "edit" && command != "verify" {
         return Err(format!("unknown config command {command:?}"));

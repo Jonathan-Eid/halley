@@ -434,6 +434,7 @@ fn cursor_position<D: SessionDriver>(
                     font: &session.settings.font,
                     focused: session.wayland.focused_window.as_ref(),
                     now: crate::frame_clock::monotonic_now(),
+                    resize_approach: None,
                 },
                 session.pointer.position(),
             )?;

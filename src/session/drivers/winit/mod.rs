@@ -646,6 +646,12 @@ pub fn run(explicit_config_path: Option<std::path::PathBuf>) {
                 } else if cluster_animating {
                     super::pointer::refresh_client_focus(app, pointer_time);
                 }
+                // Geometry can change under a stationary resize halo without a
+                // client pointer event (for example, a close or keyboard move).
+                super::input::motion::refresh_resize_assist_hover(
+                    app,
+                    crate::frame_clock::monotonic_now(),
+                );
                 super::trace::snapshot(app);
                 let position = app.pointer.position();
                 let show_cursor = super::pointer::cursor_visible(app);

@@ -23,6 +23,17 @@ pub(super) fn handle<D: SessionDriver, B: InputBackend>(
         }
         _ => None,
     };
+    if motion.is_some() {
+        if session.interactions.has_grab() || session.pointer_handle().is_grabbed() {
+            session.pointer.resize_motion = Default::default();
+        } else {
+            session.pointer.resize_motion.record(
+                position_before,
+                proposed_position,
+                crate::frame_clock::monotonic_now(),
+            );
+        }
+    }
     handle_motion(session, position_before, motion)
 }
 
@@ -733,6 +744,16 @@ fn handle_motion<D: SessionDriver>(
         }
         let node_grab_active = session.interactions.grab().landmark_active();
         let now = crate::frame_clock::monotonic_now();
+        if route.as_ref().is_some_and(|route| {
+            matches!(
+                route.target,
+                crate::input::pointer::PointerTarget::Background
+            )
+        }) && let Some(deadline) =
+            resize_dwell_deadline(session).filter(|deadline| *deadline > now)
+        {
+            session.cursor_policy.arm_resize_dwell(deadline);
+        }
         let hovered_action = (!node_grab_active)
             .then(|| cluster_action_at_pointer(session, now))
             .flatten();
@@ -773,6 +794,8 @@ fn handle_motion<D: SessionDriver>(
                 SERIAL_COUNTER.next_serial(),
             );
         }
+        let landmark_over_halo =
+            overflow_intercepts || hovered_node.is_some() || hovered_cluster.is_some();
         let hovered = hovered_node.map(|(id, _)| id);
         let node_changed = session.nodes.set_hovered(hovered, now);
         let cluster_changed = session
@@ -803,9 +826,11 @@ fn handle_motion<D: SessionDriver>(
                 Some(handle.cursor_icon()),
             );
         } else if !node_grab_active {
-            session
-                .cursor
-                .set_override(crate::cursor::OverrideSource::Hover, None);
+            let halo = route
+                .as_ref()
+                .and_then(|route| route.resize_assist.as_ref())
+                .filter(|_| !landmark_over_halo && !bearing_over_halo(session));
+            apply_resize_assist_hover(session, halo);
         }
         if node_changed
             || cluster_changed
@@ -820,4 +845,103 @@ fn handle_motion<D: SessionDriver>(
     }
 
     Some(position_after)
+}
+
+fn bearing_over_halo<D: SessionDriver>(session: &Session<D>) -> bool {
+    !session.shell.focus_cycle.is_open()
+        && bearing_at_pointer(
+            &session.pointer,
+            &session.wayland.space,
+            &session.shell.bearings,
+        )
+        .is_some()
+}
+
+fn apply_resize_assist_hover<D: SessionDriver>(
+    session: &mut Session<D>,
+    halo: Option<&crate::input::pointer::ResizeAssistTarget>,
+) -> bool {
+    if let Some(halo) = halo {
+        let new_deadline = halo
+            .expires_at
+            .filter(|deadline| !session.cursor.resize_assist_hover_expires_at(*deadline));
+        let changed = session
+            .cursor
+            .set_resize_assist_hover(halo.handle.cursor_icon(), halo.expires_at);
+        if let Some(expires_at) = new_deadline {
+            session.cursor_policy.arm_hover_expiration(expires_at);
+        }
+        changed
+    } else {
+        session
+            .cursor
+            .set_override(crate::cursor::OverrideSource::Hover, None)
+    }
+}
+
+/// Re-hit-test only the cursor affordance. A stationary pointer must not
+/// dispatch motion, update keyboard focus, or open a shell hover overlay.
+pub(in crate::session) fn refresh_resize_assist_hover<D: SessionDriver>(
+    session: &mut Session<D>,
+    now: std::time::Duration,
+) {
+    refresh_resize_hover(session, now, false);
+}
+
+pub(in crate::session) fn resize_dwell_deadline<D: SessionDriver>(
+    session: &Session<D>,
+) -> Option<std::time::Duration> {
+    let decorations = &session.settings.decorations;
+    if !decorations.resize_using_border
+        || !decorations.resize_assist.enabled
+        || decorations.resize_assist.outside_px == 0
+    {
+        return None;
+    }
+    session
+        .pointer
+        .resize_motion
+        .dwell_deadline(decorations.resize_assist.dwell_ms)
+}
+
+pub(in crate::session) fn refresh_resize_dwell<D: SessionDriver>(
+    session: &mut Session<D>,
+    now: std::time::Duration,
+) {
+    if !session.session_lock.active()
+        && !session.capture.is_active()
+        && !session.shell.focus_cycle.is_open()
+        && !session
+            .clusters
+            .creation()
+            .is_some_and(|creation| creation.naming)
+    {
+        refresh_resize_hover(session, now, true);
+    }
+}
+
+fn refresh_resize_hover<D: SessionDriver>(
+    session: &mut Session<D>,
+    now: std::time::Duration,
+    from_dwell: bool,
+) {
+    let showing_resize = session.cursor.has_resize_assist_hover();
+    if !showing_resize && !from_dwell {
+        return;
+    }
+    let route = super::super::pointer::route_for_resize_hover(session, now);
+    let halo = route
+        .as_ref()
+        .and_then(|route| route.resize_assist.as_ref())
+        .filter(|_| {
+            cluster_action_at_pointer(session, now).is_none()
+                && cluster_bloom_at_pointer(session, now).is_none()
+                && !super::hit_test::overflow_intercepts_pointer(session, now)
+                && node_at_pointer(session).is_none()
+                && cluster_at_pointer(session).is_none()
+                && !bearing_over_halo(session)
+        });
+    if (showing_resize || halo.is_some()) && apply_resize_assist_hover(session, halo) {
+        session.request_redraw();
+    }
 }

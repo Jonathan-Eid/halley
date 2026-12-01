@@ -12,6 +12,7 @@ mod types;
 pub use client::{Client, ConnectOptions};
 pub use error::{Error, ErrorKind, Result};
 pub use events::{Event, EventStream, EventTopic, Subscription};
+pub use halley_ipc::ResizeAssistInfo;
 pub use types::*;
 
 /// Version of the public semantic contract exposed by this crate.

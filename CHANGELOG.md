@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Make window border resizing more forgiving with configurable outer padding, wider corners, a directional pointer-speed boost, and extra outside reach after a short pause.
 - Add initial tablet-v2 tool routing, including pressure, output mapping, focus transitions, server-side titlebar interactions, recovery when output geometry becomes available, and pointer fallback that respects pointer locks and confinement.
   Tablet support remains experimental and is not ready for deployment.
 - Add `input.touchpad.scroll-factor` to adjust finger scrolling delivered to clients, with live reload.

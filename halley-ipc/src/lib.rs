@@ -23,10 +23,11 @@ pub use types::{
     LocalCaptureMode, LocalCaptureRequest, ModeInfo, MonitorFocusTarget, NodeInfo, NodeKind,
     NodeListResponse, NodeMoveDirection, NodeOutputGroup, NodeProtocolFamily, NodeRelationInfo,
     NodeRequest, NodeRole, NodeSelector, NodeState, OutputInfo, OutputsResponse,
-    RegisterDmabufRequest, Request, Response, SOURCE_MONITOR, SOURCE_WINDOW, ScreenshotRequest,
-    ScreenshotResponse, ScreenshotTarget, ServerError, ServerErrorKind, ServerInfo, SessionRequest,
-    SourceChooserRequest, SourceChooserResponse, StackCycleDirection, StateSnapshot,
-    SubscribeRequest, TrailEntryInfo, TrailListResponse, TrailRequest, TrailTarget, VersionInfo,
+    RegisterDmabufRequest, Request, ResizeAssistInfo, Response, SOURCE_MONITOR, SOURCE_WINDOW,
+    ScreenshotRequest, ScreenshotResponse, ScreenshotTarget, ServerError, ServerErrorKind,
+    ServerInfo, SessionRequest, SourceChooserRequest, SourceChooserResponse, StackCycleDirection,
+    StateSnapshot, SubscribeRequest, TrailEntryInfo, TrailListResponse, TrailRequest, TrailTarget,
+    VersionInfo,
 };
 
 fn runtime_dir_from(base: impl AsRef<Path>) -> PathBuf {

@@ -14,6 +14,8 @@ pub(crate) struct Policy<D: SessionDriver> {
     loop_handle: LoopHandle<'static, Session<D>>,
     visibility_timer: Option<RegistrationToken>,
     animation_timer: Option<RegistrationToken>,
+    hover_timer: Option<RegistrationToken>,
+    dwell_timer: Option<RegistrationToken>,
     animation_generation: u64,
 }
 
@@ -27,6 +29,8 @@ impl<D: SessionDriver> Policy<D> {
             loop_handle,
             visibility_timer: None,
             animation_timer: None,
+            hover_timer: None,
+            dwell_timer: None,
             animation_generation: 0,
         };
         let directive = policy.visibility.initial_timer();
@@ -90,6 +94,52 @@ impl<D: SessionDriver> Policy<D> {
         ) {
             Ok(token) => self.animation_timer = Some(token),
             Err(err) => eventline::warn!("cursor: failed to arm animation timer: {err}"),
+        }
+    }
+
+    pub fn arm_hover_expiration(&mut self, expires_at: std::time::Duration) {
+        if let Some(token) = self.hover_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        let delay = expires_at.saturating_sub(crate::frame_clock::monotonic_now());
+        match self
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), move |_, _, session| {
+                session.cursor_policy.hover_timer = None;
+                if session.cursor.resize_assist_hover_expires_at(expires_at) {
+                    super::input::motion::refresh_resize_assist_hover(
+                        session,
+                        crate::frame_clock::monotonic_now().max(expires_at),
+                    );
+                }
+                TimeoutAction::Drop
+            }) {
+            Ok(token) => self.hover_timer = Some(token),
+            Err(err) => eventline::warn!("cursor: failed to arm resize hover timer: {err}"),
+        }
+    }
+
+    pub fn arm_resize_dwell(&mut self, deadline: std::time::Duration) {
+        if self.dwell_timer.is_some() {
+            // Reuse the outstanding wake; it will read the latest deadline.
+            return;
+        }
+        let delay = deadline.saturating_sub(crate::frame_clock::monotonic_now());
+        match self
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), |_, _, session| {
+                let now = crate::frame_clock::monotonic_now();
+                if let Some(deadline) = super::input::motion::resize_dwell_deadline(session) {
+                    if now < deadline {
+                        return TimeoutAction::ToDuration(deadline - now);
+                    }
+                    super::input::motion::refresh_resize_dwell(session, now);
+                }
+                session.cursor_policy.dwell_timer = None;
+                TimeoutAction::Drop
+            }) {
+            Ok(token) => self.dwell_timer = Some(token),
+            Err(err) => eventline::warn!("cursor: failed to arm resize dwell timer: {err}"),
         }
     }
 

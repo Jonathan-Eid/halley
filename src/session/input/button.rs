@@ -59,7 +59,11 @@ pub(super) fn handle<D: SessionDriver, B: InputBackend>(
     if finish_left_release_drag(session, click) {
         return finish(session);
     }
-    let mut route = super::super::pointer::route_for_discrete_input(session, time);
+    let mut route = super::super::pointer::route_for_button(
+        session,
+        time,
+        button == BTN_LEFT && state == ButtonState::Pressed,
+    );
     if route_through_popup_grab(session, click, &pointer_handle, &mut route) {
         return finish(session);
     }
@@ -92,6 +96,9 @@ pub(super) fn handle<D: SessionDriver, B: InputBackend>(
     });
     intercepted = pointer_binding(session, click, intercepted, socket_name, &route, modifiers);
     intercepted = node_press(session, click, intercepted, modifiers);
+    if !intercepted && resize_assist_press(session, click, route.as_ref()) {
+        return finish(session);
+    }
     dismiss_bloom_on_background(session, click, intercepted, on_background, &route);
     let (consumed, finishing_client_move) = field_left_button(session, click, intercepted, &route);
     intercepted = consumed;
@@ -972,7 +979,19 @@ fn pointer_binding<D: SessionDriver>(
                         | halley_config::Action::PointerPanFieldAlways
                         | halley_config::Action::PointerDragPan
                 );
-                let handled = if pointer_grab {
+                // Plain Field pan is the empty-space fallback, not the owner
+                // of a resize handle. Leave every other binding and the
+                // shell/node targets at their existing priority.
+                let resized_instead_of_panning =
+                    matches!(action, halley_config::Action::PointerPanField)
+                        && route
+                            .as_ref()
+                            .is_some_and(|route| route.resize_assist.is_some())
+                        && node_at_pointer(session).is_none()
+                        && resize_assist_press(session, click, route.as_ref());
+                let handled = if resized_instead_of_panning {
+                    true
+                } else if pointer_grab {
                     dispatch_pointer_grab_action(session, &action, route.as_ref(), button, serial)
                 } else {
                     let output_name = route.as_ref().map(|route| route.output.name().to_string());
@@ -1072,6 +1091,45 @@ fn node_press<D: SessionDriver>(
         intercepted = true;
     }
     intercepted
+}
+
+/// Only a plain press on background unclaimed by real targets may use the halo.
+fn resize_assist_press<D: SessionDriver>(
+    session: &mut Session<D>,
+    click: Click,
+    route: Option<&crate::input::pointer::PointerRoute>,
+) -> bool {
+    if click.button != BTN_LEFT
+        || click.state != ButtonState::Pressed
+        || !super::super::pointer::resize_is_unmodified(session)
+    {
+        return false;
+    }
+    let Some(crate::input::pointer::PointerRoute {
+        target: crate::input::pointer::PointerTarget::Background,
+        resize_assist: Some(target),
+        ..
+    }) = route
+    else {
+        return false;
+    };
+    let cursor = halley_core::field::Vec2 {
+        x: target.source_location.x as f32,
+        y: target.source_location.y as f32,
+    };
+    if !super::super::begin_window_resize(
+        session,
+        &target.window,
+        target.handle,
+        click.button,
+        cursor,
+        target.visual_geometry,
+        click.serial,
+    ) {
+        return false;
+    }
+    session.request_redraw();
+    true
 }
 
 /// Old Halley kept a bloom open while another window or compositor

@@ -270,8 +270,9 @@ and active-cluster windows do not enter this mode. The older name `field-jump`
 still works; see [Older action spellings](#older-action-spellings).
 
 `pan-field-always` is the pan-anywhere form of the pointer drag. Plain
-`pan-field` begins only on empty Field, so its chord does nothing over an
-application. `pan-field-always` also begins over windows (including their
+`pan-field` begins only on empty Field. With a plain left binding, a valid
+resize-assist target just outside a frame takes precedence over panning.
+`pan-field-always` also begins over windows (including their
 titlebars and borders), collapsed nodes, and Background or Bottom layer-shell
 surfaces such as wallpapers, then behaves exactly like an empty-Field drag: the
 Field follows the pointer one-to-one at the current zoom, the cursor shows the

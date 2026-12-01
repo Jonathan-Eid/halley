@@ -188,6 +188,15 @@ fn main() -> ExitCode {
         Ok(Action::PortalHelp) => show(help::PORTAL_HELP),
         Ok(Action::ConfigEdit(path)) => config::edit(path),
         Ok(Action::ConfigVerify(path)) => config::verify(path),
+        Ok(Action::ConfigResizeAssist) => with_client(|client| {
+            let (info, dwell_ms) = client.resize_assist_with_dwell()?;
+            let mut json = serde_json::json!(info);
+            if let Some(ms) = dwell_ms {
+                json["dwell_ms"] = ms.into();
+            }
+            println!("{json}");
+            Ok(ExitCode::SUCCESS)
+        }),
         Ok(Action::ConfigHelp) => show(help::CONFIG_HELP),
         Ok(Action::Quit) => with_client(|client| {
             client.request_quit()?;

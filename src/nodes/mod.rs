@@ -304,6 +304,23 @@ impl NodesState {
         &self.field
     }
 
+    pub(crate) fn user_pinned(
+        &self,
+        clusters: &crate::clusters::ClusterSystem,
+        id: NodeId,
+    ) -> bool {
+        if clusters.cluster_for_member(id).is_some() {
+            return false;
+        }
+        clusters
+            .cluster_for_core(id)
+            .and_then(|cluster| clusters.registry().cluster(cluster))
+            .map_or_else(
+                || self.field().node(id).is_some_and(|node| node.pinned),
+                |cluster| cluster.pinned,
+            )
+    }
+
     /// Rearrange nodes on the shared Field: clusters join, detach and
     /// dissolve members here, and pin and detach flags live here too.
     pub fn field_mut(&mut self) -> &mut Field {

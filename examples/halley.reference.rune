@@ -306,6 +306,13 @@ decorations:
   # Resize managed windows by left-dragging their outer edge or corner. The
   # hit band remains usable when the visible border is thin or hidden.
   resize-using-border true
+  resize-assist:
+    enabled true
+    outside-px 6
+    corner-px 18
+    velocity-px 10
+    dwell-ms 1000
+  end
 
   # Compositor-owned titlebars are added only to windows using server-side
   # decorations. They replace the border's top edge, not the other 3 sides.

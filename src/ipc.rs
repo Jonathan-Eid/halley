@@ -773,6 +773,26 @@ pub fn handle_request<D: crate::session::SessionDriver>(
             app.show_exit_confirmation();
             halley_ipc::Response::Ack
         }
+        halley_ipc::Request::ResizeAssist | halley_ipc::Request::ResizeAssistV2 => {
+            let decorations = &app.settings.decorations;
+            let assist = decorations.resize_assist;
+            let info = halley_ipc::ResizeAssistInfo {
+                config_path: app
+                    .config_source
+                    .path()
+                    .and_then(|path| path.to_str().map(str::to_owned)),
+                border_resize: decorations.resize_using_border,
+                enabled: assist.enabled,
+                outside_px: assist.outside_px,
+                corner_px: assist.corner_px,
+                velocity_px: assist.velocity_px,
+            };
+            if matches!(request, halley_ipc::Request::ResizeAssistV2) {
+                halley_ipc::Response::ResizeAssistV2(info, assist.dwell_ms)
+            } else {
+                halley_ipc::Response::ResizeAssist(info)
+            }
+        }
         halley_ipc::Request::ConfigPath => halley_ipc::Response::ConfigPath(
             app.config_source
                 .path()
@@ -830,6 +850,8 @@ pub fn handle_request<D: crate::session::SessionDriver>(
                         "silent-capture-v1".into(),
                         "node-move-distance-v1".into(),
                         "node-move-to-v1".into(),
+                        "resize-assist-v1".into(),
+                        "resize-assist-v2".into(),
                     ],
                 })
             }

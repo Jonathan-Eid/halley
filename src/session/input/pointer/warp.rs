@@ -117,7 +117,7 @@ impl<D: SessionDriver> PointerWarpHandler for Session<D> {
             return;
         }
         let now = crate::frame_clock::monotonic_now();
-        let Some(route) = super::route_client_at(self, self.pointer.position(), now) else {
+        let Some(route) = super::route_client_at(self, self.pointer.position(), now, false) else {
             return;
         };
         if route.focus.as_ref().map(|(surface, _)| surface) != Some(&surface)
@@ -138,7 +138,8 @@ impl<D: SessionDriver> PointerWarpHandler for Session<D> {
         }
         // Validate the destination before moving either cursor state. This
         // rejects off-output, occluded, collapsed and hidden-workspace targets.
-        let Some(destination) = super::route_client_at(self, (screen.x, screen.y), now) else {
+        let Some(destination) = super::route_client_at(self, (screen.x, screen.y), now, false)
+        else {
             return;
         };
         if destination.output != route.output

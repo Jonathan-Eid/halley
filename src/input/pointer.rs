@@ -1,3 +1,7 @@
+mod resize_assist;
+
+use resize_assist::{Approach, ResizeMotion};
+
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisSource, InputBackend, InputEvent, PointerAxisEvent,
     PointerMotionEvent,
@@ -46,6 +50,17 @@ pub struct PointerRoute {
     /// True when this route landed in a client popup promoted above the desktop
     /// top layer. Desktop landmarks must not intercept that promoted surface.
     pub is_desktop_popup: bool,
+    /// An outside-the-frame hint on a Background route, never a focus target.
+    pub(crate) resize_assist: Option<ResizeAssistTarget>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ResizeAssistTarget {
+    pub window: Window,
+    pub handle: crate::input::grab::ResizeHandle,
+    pub source_location: Point<f64, Logical>,
+    pub visual_geometry: Rectangle<i32, Logical>,
+    pub expires_at: Option<std::time::Duration>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +83,8 @@ pub struct PointerRoutingContext<'a> {
     pub font: &'a halley_config::Font,
     pub focused: Option<&'a WlSurface>,
     pub now: std::time::Duration,
+    /// Extra mouse/trackpad resize hits are not used by touch or capture.
+    pub resize_approach: Option<Approach>,
 }
 
 /// Screen-space cursor tracking. Client-facing focus, buttons, implicit
@@ -75,6 +92,7 @@ pub struct PointerRoutingContext<'a> {
 /// tracks where Halley draws the hardware/software cursor.
 pub struct Pointer {
     position: (f64, f64),
+    pub resize_motion: ResizeMotion,
 }
 
 const WHEEL_V120_PER_TICK: f64 = 120.0;
@@ -206,7 +224,10 @@ where
 
 impl Pointer {
     pub fn new(initial: (f64, f64)) -> Self {
-        Self { position: initial }
+        Self {
+            position: initial,
+            resize_motion: ResizeMotion::default(),
+        }
     }
 
     pub fn position(&self) -> (f64, f64) {
@@ -215,6 +236,7 @@ impl Pointer {
 
     pub fn set_position(&mut self, position: (f64, f64)) {
         self.position = position;
+        self.resize_motion = ResizeMotion::default();
     }
 
     /// Client hints and presentation-driven corrections must leave the
@@ -235,7 +257,7 @@ impl Pointer {
         if outputs.is_empty() {
             return None;
         }
-        self.position = clamp_to_outputs(position.into(), &outputs);
+        self.set_position(clamp_to_outputs(position.into(), &outputs));
         Some(self.position.into())
     }
 
@@ -318,12 +340,20 @@ pub fn route_to_client(
             target: PointerTarget::Layer(layer),
             visual_geometry: None,
             is_desktop_popup: false,
+            resize_assist: None,
         });
     }
 
     // Window popup trees occupy the plane immediately below overlay surfaces
     // and above Layer::Top. Route them in the same order in which they render.
-    if let Some(route) = window_under(&context, output, output_local, WindowHitKind::Popup) {
+    let mut resize_assist = None;
+    if let Some(route) = window_under(
+        &context,
+        output,
+        output_local,
+        WindowHitKind::Popup,
+        &mut resize_assist,
+    ) {
         return Some(route);
     }
 
@@ -348,10 +378,17 @@ pub fn route_to_client(
             target: PointerTarget::Layer(layer),
             visual_geometry: None,
             is_desktop_popup: false,
+            resize_assist: None,
         });
     }
 
-    if let Some(route) = window_under(&context, output, output_local, WindowHitKind::Any) {
+    if let Some(route) = window_under(
+        &context,
+        output,
+        output_local,
+        WindowHitKind::Any,
+        &mut resize_assist,
+    ) {
         return Some(route);
     }
 
@@ -373,6 +410,7 @@ pub fn route_to_client(
             target: PointerTarget::Layer(layer),
             visual_geometry: None,
             is_desktop_popup: false,
+            resize_assist: None,
         });
     }
 
@@ -383,6 +421,7 @@ pub fn route_to_client(
         target: PointerTarget::Background,
         visual_geometry: None,
         is_desktop_popup: false,
+        resize_assist: resize_assist.map(|(_, target)| target),
     })
 }
 
@@ -420,6 +459,7 @@ fn window_under(
     output: &Output,
     output_local: Point<f64, Logical>,
     hit_kind: WindowHitKind,
+    resize_assist: &mut Option<(f64, ResizeAssistTarget)>,
 ) -> Option<PointerRoute> {
     let output_geometry = context.space.output_geometry(output)?;
     let screen_position = (
@@ -548,20 +588,18 @@ fn window_under(
                 )
             });
 
-            let node = surface
-                .as_ref()
-                .and_then(|surface| context.nodes.id_for_surface(surface.as_ref()));
             let border_resize_allowed = context.decorations.resize_using_border
                 && chrome.mode != crate::titlebar::DecorationMode::Unmanaged
                 && crate::window::accepts_compositor_grab(window)
-                && surface.as_ref().is_none_or(|surface| {
-                    !context
-                        .fullscreen
-                        .is_fullscreen_or_pending(surface.as_ref())
-                        && !context.maximize.contains(surface.as_ref())
-                })
-                && node
-                    .is_none_or(|node| context.clusters.active_layout_for_member(node).is_none());
+                && !surface
+                    .as_deref()
+                    .is_some_and(|surface| context.fullscreen.is_fullscreen_or_pending(surface))
+                && !crate::input::grab::window_resize_blocked(
+                    context.nodes,
+                    context.clusters,
+                    context.maximize,
+                    surface.as_deref(),
+                );
             let outer = titlebar_layout.as_ref().map_or_else(
                 || {
                     crate::titlebar::WindowChrome {
@@ -573,24 +611,70 @@ fn window_under(
                 },
                 |layout| layout.outer,
             );
-            if let Some(hit) = decoration_hit_at(
+            let assist = context
+                .resize_approach
+                .filter(|_| context.decorations.resize_assist.enabled);
+            let band = border_resize_band(border_width);
+            let route = |hit| PointerRoute {
+                output: output.clone(),
+                location: presentation.source_from_screen(screen_location),
+                focus: None,
+                target: PointerTarget::Decoration {
+                    window: window.clone(),
+                    hit,
+                },
+                visual_geometry: Some(visual_geometry),
+                is_desktop_popup: false,
+                resize_assist: None,
+            };
+            if let Some(mut hit) = decoration_hit_at(
                 titlebar_layout.as_ref(),
                 outer,
                 screen_location,
                 border_resize_allowed,
-                border_resize_band(border_width),
+                band,
             ) {
-                return Some(PointerRoute {
-                    output: output.clone(),
-                    location: presentation.source_from_screen(screen_location),
-                    focus: None,
-                    target: PointerTarget::Decoration {
+                if let crate::titlebar::Hit::Resize(handle) = &mut hit
+                    && assist.is_some()
+                    && !titlebar_layout.as_ref().is_some_and(|layout| {
+                        matches!(
+                            layout.hit(screen_location),
+                            Some(crate::titlebar::Hit::Control(_))
+                        )
+                    })
+                {
+                    *handle = resize_assist::along_edge(
+                        *handle,
+                        outer,
+                        screen_location,
+                        f64::from(context.decorations.resize_assist.corner_px),
+                    );
+                }
+                return Some(route(hit));
+            }
+            if border_resize_allowed
+                && let Some(approach) = assist
+                && let Some(hit) = resize_assist::outside_handle(
+                    outer,
+                    screen_location,
+                    context.decorations.resize_assist,
+                    approach,
+                    band,
+                )
+                && resize_assist
+                    .as_ref()
+                    .is_none_or(|(nearest, _)| hit.distance_squared < *nearest)
+            {
+                *resize_assist = Some((
+                    hit.distance_squared,
+                    ResizeAssistTarget {
                         window: window.clone(),
-                        hit,
+                        handle: hit.handle,
+                        source_location: presentation.source_from_screen(screen_location),
+                        visual_geometry,
+                        expires_at: hit.expires_at,
                     },
-                    visual_geometry: Some(visual_geometry),
-                    is_desktop_popup: false,
-                });
+                ));
             }
         }
         if visual_bounds_required(hit_kind, crate::xwayland::is_x11(window))
@@ -621,6 +705,7 @@ fn window_under(
             target: PointerTarget::Window(window.clone()),
             visual_geometry: Some(presentation.visual_geometry()),
             is_desktop_popup: hit_kind == WindowHitKind::Popup,
+            resize_assist: None,
         });
     }
     None

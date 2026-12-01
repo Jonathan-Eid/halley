@@ -1526,6 +1526,9 @@ fn redraw_output(app: &mut TtyApp, output: &Output, loop_handle: &LoopHandle<'_,
         .clusters
         .labels_animating_on_output(&output.name(), app.nodes.config().show_labels);
     let cluster_animating = cluster_geometry_animating || cluster_labels_animating;
+    if pointer_is_on_output {
+        super::input::motion::refresh_resize_assist_hover(app, crate::frame_clock::monotonic_now());
+    }
     let show_cursor = super::pointer::cursor_visible(app);
     let cursor_override = super::pointer::cursor_override(app);
     crate::cursor::surface::refresh_outputs(

@@ -49,8 +49,8 @@ pub use clusters::{
 };
 pub use cursor::{Cursor, parse_cursor};
 pub use decorations::{
-    BorderColor, Decorations, TitlebarButtonPosition, TitlebarContentPosition, Titlebars,
-    load_decorations, parse_decorations,
+    BorderColor, Decorations, DecorationsParseError, ResizeAssist, TitlebarButtonPosition,
+    TitlebarContentPosition, Titlebars, load_decorations, parse_decorations,
 };
 pub use diagnostic::ConfigDiagnostic;
 pub use effects::{

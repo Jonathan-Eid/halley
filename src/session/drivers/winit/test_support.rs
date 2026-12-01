@@ -248,7 +248,9 @@ pub(super) fn install(app: &mut App, handle: &LoopHandle<'static, App>) {
                 "selected_output": app.wayland.focused_output,
                 "pointer": app.pointer.position(), "client_cursor_surface": app.cursor.client_surface().is_some(), "moving": matches!(*app.interactions.grab(), crate::input::grab::Grab::MoveWindow { .. }),
                 "pending_move": matches!(*app.interactions.grab(), crate::input::grab::Grab::PendingWindowMove(_)),
-                "resizing": matches!(*app.interactions.grab(), crate::input::grab::Grab::ResizeWindow(_))});
+                "resizing": matches!(*app.interactions.grab(), crate::input::grab::Grab::ResizeWindow(_)),
+                "panning": matches!(*app.interactions.grab(), crate::input::grab::Grab::Pan { .. }),
+                "hover_cursor": app.cursor.test_hover_icon().map(|icon| icon.name())});
             socket.send_to(reply.to_string().as_bytes(), peer.as_pathname().unwrap()).unwrap();
         }
         Ok(PostAction::Continue)

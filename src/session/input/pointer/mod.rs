@@ -175,6 +175,7 @@ fn route_grabbed_client<D: SessionDriver>(
             target: PointerTarget::Window(window.clone()),
             visual_geometry: Some(presentation.visual_geometry()),
             is_desktop_popup: popup || crate::xwayland::is_override_redirect(window),
+            resize_assist: None,
         });
     }
     for output in session.wayland.space.outputs() {
@@ -196,6 +197,7 @@ fn route_grabbed_client<D: SessionDriver>(
                 target: PointerTarget::Layer(layer.clone()),
                 visual_geometry: None,
                 is_desktop_popup: false,
+                resize_assist: None,
             });
         }
     }
@@ -209,6 +211,7 @@ pub(super) fn route_client<D: SessionDriver>(
         session,
         session.pointer.position(),
         crate::frame_clock::monotonic_now(),
+        false,
     )
 }
 
@@ -241,6 +244,7 @@ fn route_client_at<D: SessionDriver>(
     session: &Session<D>,
     position: (f64, f64),
     now: std::time::Duration,
+    allow_resize_assist: bool,
 ) -> Option<crate::input::pointer::PointerRoute> {
     if let Some(route) = route_grabbed_client(session, Point::from(position), now) {
         return Some(route);
@@ -259,6 +263,18 @@ fn route_client_at<D: SessionDriver>(
             font: &session.settings.font,
             focused: session.wayland.focused_window.as_ref(),
             now,
+            resize_approach: (allow_resize_assist
+                && session.settings.decorations.resize_assist.enabled
+                && resize_is_unmodified(session)
+                && !session.interactions.has_grab()
+                && !session.pointer_handle().is_grabbed()
+                && !has_active_constraint(session))
+            .then(|| {
+                session
+                    .pointer
+                    .resize_motion
+                    .approach(now, session.settings.decorations.resize_assist.dwell_ms)
+            }),
         },
         position,
     )?;
@@ -268,6 +284,7 @@ fn route_client_at<D: SessionDriver>(
         route.target = crate::input::pointer::PointerTarget::Background;
         route.visual_geometry = None;
         route.is_desktop_popup = false;
+        route.resize_assist = None;
         return Some(route);
     }
     let output_geometry = session.wayland.space.output_geometry(&route.output)?;
@@ -302,6 +319,7 @@ fn route_client_at<D: SessionDriver>(
         route.target = crate::input::pointer::PointerTarget::Background;
         route.visual_geometry = None;
         route.is_desktop_popup = false;
+        route.resize_assist = None;
     }
     Some(route)
 }
@@ -436,8 +454,14 @@ fn route_and_update_client_focus<D: SessionDriver>(
     session: &mut Session<D>,
     time: u32,
     policy: AbsoluteMotionPolicy,
+    allow_resize_assist: bool,
 ) -> Option<crate::input::pointer::PointerRoute> {
-    let route = route_client(session)?;
+    let route = route_client_at(
+        session,
+        session.pointer.position(),
+        crate::frame_clock::monotonic_now(),
+        allow_resize_assist,
+    )?;
     let pointer = session.pointer_handle();
     let routed_surface = route.focus.as_ref().map(|(surface, _)| surface);
     let surface_changed = pointer.current_focus().as_ref() != routed_surface;
@@ -484,14 +508,39 @@ pub(super) fn route_for_motion<D: SessionDriver>(
     session: &mut Session<D>,
     time: u32,
 ) -> Option<crate::input::pointer::PointerRoute> {
-    route_and_update_client_focus(session, time, AbsoluteMotionPolicy::Position)
+    route_and_update_client_focus(session, time, AbsoluteMotionPolicy::Position, true)
 }
 
 pub(super) fn route_for_discrete_input<D: SessionDriver>(
     session: &mut Session<D>,
     time: u32,
 ) -> Option<crate::input::pointer::PointerRoute> {
-    route_and_update_client_focus(session, time, AbsoluteMotionPolicy::Surface)
+    route_and_update_client_focus(session, time, AbsoluteMotionPolicy::Surface, false)
+}
+
+pub(super) fn route_for_button<D: SessionDriver>(
+    session: &mut Session<D>,
+    time: u32,
+    plain_resize_candidate: bool,
+) -> Option<crate::input::pointer::PointerRoute> {
+    route_and_update_client_focus(
+        session,
+        time,
+        AbsoluteMotionPolicy::Surface,
+        plain_resize_candidate,
+    )
+}
+
+pub(super) fn route_for_resize_hover<D: SessionDriver>(
+    session: &Session<D>,
+    now: std::time::Duration,
+) -> Option<crate::input::pointer::PointerRoute> {
+    route_client_at(session, session.pointer.position(), now, true)
+}
+
+pub(super) fn resize_is_unmodified<D: SessionDriver>(session: &Session<D>) -> bool {
+    let modifiers = session.keyboard_handle().modifier_state();
+    !(modifiers.ctrl || modifiers.alt || modifiers.shift || modifiers.logo)
 }
 
 pub(super) fn finish_frame<D: SessionDriver>(

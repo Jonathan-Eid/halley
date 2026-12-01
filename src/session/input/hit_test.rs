@@ -178,10 +178,17 @@ pub(super) struct OverflowHover {
     pub(super) changed: bool,
 }
 
-pub(super) fn update_overflow_hover<D: SessionDriver>(
-    session: &mut Session<D>,
+struct OverflowPointer {
+    output: Output,
+    work_area: Rectangle<i32, Logical>,
+    local: Point<f64, Logical>,
+    over_strip_or_edge: bool,
+}
+
+fn overflow_pointer<D: SessionDriver>(
+    session: &Session<D>,
     now: std::time::Duration,
-) -> Option<OverflowHover> {
+) -> Option<OverflowPointer> {
     let position = session.pointer.position();
     let (output, geometry) = output_at_pointer(&session.wayland.space, position)?;
     if cluster_exclusive_on_output(session, &output, geometry, now) {
@@ -201,7 +208,39 @@ pub(super) fn update_overflow_hover<D: SessionDriver>(
     let over_strip = session
         .clusters
         .overflow_strip_contains(&output_name, work_area, local, now);
-    let changed = if at_reveal_edge || over_strip {
+    Some(OverflowPointer {
+        output,
+        work_area,
+        local,
+        over_strip_or_edge: at_reveal_edge || over_strip,
+    })
+}
+
+pub(super) fn overflow_intercepts_pointer<D: SessionDriver>(
+    session: &Session<D>,
+    now: std::time::Duration,
+) -> bool {
+    overflow_pointer(session, now).is_some_and(|hit| {
+        hit.over_strip_or_edge
+            || session
+                .clusters
+                .overflow_hit_test(&hit.output.name(), hit.work_area, hit.local, now)
+                .is_some()
+    })
+}
+
+pub(super) fn update_overflow_hover<D: SessionDriver>(
+    session: &mut Session<D>,
+    now: std::time::Duration,
+) -> Option<OverflowHover> {
+    let OverflowPointer {
+        output,
+        work_area,
+        local,
+        over_strip_or_edge,
+    } = overflow_pointer(session, now)?;
+    let output_name = output.name();
+    let changed = if over_strip_or_edge {
         session.clusters.reveal_overflow(&output_name, now)
     } else {
         false
@@ -212,7 +251,7 @@ pub(super) fn update_overflow_hover<D: SessionDriver>(
     Some(OverflowHover {
         output,
         member,
-        intercepts_desktop: at_reveal_edge || over_strip || member.is_some(),
+        intercepts_desktop: over_strip_or_edge || member.is_some(),
         changed,
     })
 }

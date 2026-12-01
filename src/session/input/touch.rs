@@ -491,6 +491,7 @@ pub(super) fn route<D: SessionDriver>(
             font: &session.settings.font,
             focused: session.wayland.focused_window.as_ref(),
             now: crate::frame_clock::monotonic_now(),
+            resize_approach: None,
         },
         screen.into(),
     )
