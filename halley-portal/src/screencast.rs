@@ -290,9 +290,22 @@ impl ScreenCastInterface {
                     }
                 };
             let mut properties = Vardict::new();
+            // The PipeWire buffers carry the output's physical pixels, but the
+            // portal "size" is in compositor coordinates: clients match it to
+            // an output's logical geometry and map absolute pointer input
+            // through it, so a scaled output must report its logical size.
+            let scale = match &source {
+                halley_ipc::CaptureSource::Monitor { name, .. } => {
+                    crate::compositor::output_scale(name).unwrap_or_else(|err| {
+                        eventline::warn!("could not read scale of {name}: {err}");
+                        None
+                    })
+                }
+                halley_ipc::CaptureSource::Window { .. } => None,
+            };
             properties.insert(
                 "size".to_string(),
-                owned(Value::from((source.width(), source.height())))?,
+                owned(Value::from(stream_logical_size(&source, scale)))?,
             );
             match &source {
                 halley_ipc::CaptureSource::Monitor { name, x, y, .. } => {
@@ -480,5 +493,76 @@ mod tests {
             AVAILABLE_CURSOR_MODES,
             CURSOR_HIDDEN | CURSOR_EMBEDDED | CURSOR_METADATA
         );
+    }
+}
+
+/// The stream size to advertise in compositor (logical) coordinates.
+/// Monitor sources carry physical pixel sizes; divide by the output scale.
+fn stream_logical_size(source: &halley_ipc::CaptureSource, scale: Option<f64>) -> (i32, i32) {
+    match (source, scale) {
+        (halley_ipc::CaptureSource::Monitor { width, height, .. }, Some(scale))
+            if scale.is_finite() && scale > 0.0 =>
+        {
+            (
+                (f64::from(*width) / scale).round() as i32,
+                (f64::from(*height) / scale).round() as i32,
+            )
+        }
+        _ => (source.width(), source.height()),
+    }
+}
+
+#[cfg(test)]
+mod stream_size_tests {
+    use super::stream_logical_size;
+
+    fn monitor(width: i32, height: i32) -> halley_ipc::CaptureSource {
+        halley_ipc::CaptureSource::Monitor {
+            name: "eDP-1".into(),
+            x: 5400,
+            y: 25,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn scaled_monitor_reports_logical_size() {
+        // Clients match the stream to an output by its compositor-space
+        // position and size, and map absolute pointer input through it.
+        assert_eq!(
+            stream_logical_size(&monitor(2880, 1800), Some(1.5)),
+            (1920, 1200)
+        );
+        assert_eq!(
+            stream_logical_size(&monitor(3840, 2160), Some(2.0)),
+            (1920, 1080)
+        );
+    }
+
+    #[test]
+    fn unscaled_or_unknown_scale_keeps_pixel_size() {
+        assert_eq!(
+            stream_logical_size(&monitor(3440, 1440), Some(1.0)),
+            (3440, 1440)
+        );
+        assert_eq!(
+            stream_logical_size(&monitor(3440, 1440), None),
+            (3440, 1440)
+        );
+        assert_eq!(
+            stream_logical_size(&monitor(3440, 1440), Some(0.0)),
+            (3440, 1440)
+        );
+    }
+
+    #[test]
+    fn window_keeps_its_size() {
+        let window = halley_ipc::CaptureSource::Window {
+            window_id: 7,
+            width: 800,
+            height: 600,
+        };
+        assert_eq!(stream_logical_size(&window, Some(1.5)), (800, 600));
     }
 }

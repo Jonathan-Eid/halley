@@ -69,6 +69,25 @@ pub fn active_output_names() -> Result<Vec<String>, String> {
     }
 }
 
+/// The scale (physical pixels per logical unit) of the named active output.
+pub fn output_scale(name: &str) -> Result<Option<f64>, String> {
+    let mut connection = connect()?;
+    connection
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .map_err(|err| format!("set output lookup timeout: {err}"))?;
+    let reply = connection
+        .request(&Request::Outputs, &[])
+        .map_err(|err| format!("list compositor outputs: {err}"))?;
+    match reply.response {
+        Response::Outputs(outputs) if reply.fds.is_empty() => Ok(outputs
+            .outputs
+            .into_iter()
+            .find(|output| output.name == name && output.current_mode.is_some())
+            .map(|output| output.scale)),
+        _ => Err("compositor did not return an output list".into()),
+    }
+}
+
 pub fn resolve_physical_monitor(connector: String) -> Result<halley_ipc::CaptureSource, String> {
     let mut connection = connect()?;
     connection
