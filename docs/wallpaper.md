@@ -56,10 +56,10 @@ end
 `shader "space"` uses the exact old-Halley space shader bundled with Halley.
 It maps through the current output camera, so panning and zooming stay spatially
 coherent. `animated true` restores the old-Halley star-field motion; use
-`animated false` when a completely static field is preferred. Halley requests
-continued frames only while an animated field shader is visible; a settled,
-opaque fullscreen window suppresses that work and remains eligible for
-automatic VRR.
+`animated false` to stop time-based motion without disabling camera response.
+Halley requests continued frames only while an animated field shader is visible;
+a settled, opaque fullscreen window suppresses that work and remains eligible
+for automatic VRR.
 
 A shader value other than `space` is treated as a fragment-shader path. Custom
 shaders use the same Smithay texture-shader interface as the bundled shader and
@@ -71,10 +71,33 @@ may consume:
 - `u_base_color` and `u_accent_color`.
 
 The standard shader source must retain Smithay's `//_DEFINES` insertion marker.
-If a custom shader cannot be read or compiled, Halley logs the failure once and
-uses the bundled space shader. If an image or the bundled shader cannot be
-created by the active renderer, plain black remains visible instead of failing
-the output frame.
+
+To combine fixed artwork with a camera-responsive effect, provide an RGBA PNG
+as `path`:
+
+```rune
+wallpaper:
+  mode "field-shader"
+  path "wallpapers/foreground.png"
+  shader "wallpapers/sky.frag"
+  fit "cover"
+  animated false
+end
+```
+
+`tex` then samples the full artwork as premultiplied RGBA, and `v_coords`
+runs from `(0, 0)` at the output's top left to `(1, 1)` at its bottom right.
+In field-shader mode Halley does not apply `fit` to the texture; implement
+`cover` (or any other mapping) in the shader using output and artwork aspect
+ratios. Use these screen coordinates for fixed artwork and use the Field
+camera uniforms only for the moving parts. Without `path`, the shader still
+gets the original opaque white 1×1 texture.
+
+If specified artwork cannot be decoded or uploaded, or a custom shader cannot
+be read or compiled, Halley logs the failure and uses bundled space. If the
+fallback cannot be rendered either, the empty background remains black. Assets
+are cached by path in each renderer context, including failures: replacing a
+file in place is not a hot reload. Select a new path when revising an asset.
 
 The old `background:` and `gesso:` section names remain accepted, but
 `wallpaper:` is the current section; see [older spellings](older-spellings.md).

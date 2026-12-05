@@ -19,6 +19,141 @@ use crate::shell::overlay::{OverlayManager, OverlaySnapshot};
 
 const SIZE: (i32, i32) = (641, 481);
 
+#[test]
+#[ignore = "requires surfaceless GLES; run with LIBGL_ALWAYS_SOFTWARE=1 and --ignored"]
+fn field_wallpaper_samples_full_premultiplied_artwork() {
+    use halley_config::{Background, BackgroundFit, BackgroundMode};
+
+    let directory = std::env::temp_dir().join(format!("halley-field-art-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(directory.clone());
+    std::fs::write(
+        directory.join("sample.frag"),
+        r#"precision highp float;
+//_DEFINES
+varying vec2 v_coords;
+uniform sampler2D tex;
+void main() {
+    vec4 p = texture2D(tex, v_coords);
+    gl_FragColor = vec4(p.rgb + vec3(0.0, 0.0, 32.0/255.0) * (1.0 - p.a), 1.0);
+}"#,
+    )
+    .unwrap();
+    std::fs::write(directory.join("invalid.frag"), "not GLSL").unwrap();
+    let colors = [
+        [232, 16, 46, 255],
+        [60, 202, 34, 128],
+        [31, 52, 208, 255],
+        [99, 231, 77, 0],
+    ];
+    // An 8:1 texture on a 4:3 output. If cover is applied before the shader
+    // or the texture origin/channels are wrong, the quadrants won't match.
+    image::RgbaImage::from_fn(32, 4, |x, y| {
+        image::Rgba(if (9..23).contains(&x) {
+            [15, 27, 39, 255]
+        } else {
+            colors[(2 * (y / 2) + x / 16) as usize]
+        })
+    })
+    .save(directory.join("art.png"))
+    .unwrap();
+    image::RgbaImage::from_pixel(32, 4, image::Rgba([4, 185, 210, 255]))
+        .save(directory.join("other.png"))
+        .unwrap();
+
+    let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.unwrap();
+    let context = EGLContext::new(&display).unwrap();
+    let mut renderer = unsafe { GlesRenderer::new(context) }.unwrap();
+    let mut wallpaper = crate::render::background::BackgroundRenderer::default();
+    let size = (64, 48);
+    let mut target = renderer
+        .create_buffer(Fourcc::Abgr8888, size.into())
+        .unwrap();
+    let mut tracker = OutputDamageTracker::new(size, 1.0, Transform::Normal);
+    let mut paint = |config: &Background, now, age| {
+        let element = wallpaper
+            .element(
+                &mut renderer,
+                crate::render::background::BackgroundRequest {
+                    output_name: "test",
+                    output_size: size.into(),
+                    camera_center: (0.0, 0.0).into(),
+                    camera_size: (64.0, 48.0),
+                    now,
+                    config,
+                    config_dir: Some(&directory),
+                },
+            )
+            .unwrap();
+        read_pixels(&mut renderer, &mut target, &mut tracker, &[element], age)
+    };
+    let sample = |pixels: &[u8]| {
+        [(12, 12), (52, 12), (12, 36), (52, 36)].map(|(x, y)| {
+            let offset = ((y * size.0 + x) * 4) as usize;
+            <[u8; 4]>::try_from(&pixels[offset..offset + 4]).unwrap()
+        })
+    };
+    let mut config = Background {
+        mode: BackgroundMode::FieldShader,
+        shader: "sample.frag".into(),
+        path: "art.png".into(),
+        fit: BackgroundFit::Cover,
+        animated: false,
+        ..Default::default()
+    };
+    // The same path was previously uploaded for classic mode. Field mode
+    // must not reuse that straight-alpha cached texture.
+    let classic = Background {
+        mode: BackgroundMode::Classic,
+        ..config.clone()
+    };
+    paint(&classic, Duration::ZERO, 0);
+    let (pixels, _) = paint(&config, Duration::ZERO, 1);
+    assert_eq!(
+        sample(&pixels),
+        [
+            [232, 16, 46, 255],
+            [30, 101, 33, 255],
+            [31, 52, 208, 255],
+            [0, 0, 32, 255]
+        ],
+    );
+    let (idle, damage) = paint(&config, Duration::from_secs(1), 1);
+    assert_eq!(idle, pixels);
+    assert!(damage.is_empty(), "idle wallpaper must not create damage");
+
+    config.path = "other.png".into();
+    let (changed, damage) = paint(&config, Duration::ZERO, 1);
+    assert!(
+        !damage.is_empty(),
+        "changing only the image must damage the output"
+    );
+    assert_eq!(sample(&changed), [[4, 185, 210, 255]; 4]);
+
+    config.path.clear();
+    let (legacy, _) = paint(&config, Duration::ZERO, 1);
+    assert_eq!(sample(&legacy), [[255; 4]; 4]);
+
+    config.shader = "space".into();
+    let (space, _) = paint(&config, Duration::ZERO, 1);
+    for (shader, path) in [
+        ("sample.frag", "missing.png"),
+        ("missing.frag", "art.png"),
+        ("invalid.frag", "art.png"),
+    ] {
+        config.shader = shader.into();
+        config.path = path.into();
+        let (fallback, _) = paint(&config, Duration::ZERO, 1);
+        assert_eq!(fallback, space, "fallback for shader={shader}, path={path}");
+    }
+}
+
 /// Explicit before/after extraction check on the same renderer/font installation.
 /// Record before changing a renderer, then compare using the same baseline file.
 #[test]

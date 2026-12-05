@@ -470,10 +470,12 @@ wallpaper:
   # file path selects a compatible custom fragment shader instead.
   # mode "field-shader"
   # shader "space"
+  # Optional RGBA artwork for a custom shader; the shader handles image fit.
+  # path "wallpapers/foreground.png"
   # colour "#181a26"
   # accent-colour "#8fa8d8"
   # intensity 1.0
-  # Animate the old-Halley star field. Set false for a completely static field.
+  # Animate via elapsed time. Set false for camera-driven motion only.
   # animated true
 end
 

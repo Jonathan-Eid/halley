@@ -11,16 +11,28 @@ use smithay::backend::renderer::gles::{
     UniformType,
 };
 use smithay::backend::renderer::utils::{CommitCounter, OpaqueRegions};
-use smithay::backend::renderer::{ContextId, ImportMem, Renderer};
+use smithay::backend::renderer::{ContextId, ImportMem, Renderer, Texture};
 use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform};
 
 const SPACE_SHADER: &str = include_str!("shaders/space.frag");
 
 struct ImageResource {
-    key: String,
+    key: ImageKey,
     texture: GlesTexture,
     size: Size<i32, Physical>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ImageKey {
+    path: PathBuf,
+    alpha: ImageAlpha,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ImageAlpha {
+    Straight,
+    Premultiplied,
 }
 
 struct ShaderResource {
@@ -34,7 +46,7 @@ struct Resources {
     unit_texture_failed: bool,
     image: Option<ImageResource>,
     shader: Option<ShaderResource>,
-    failed_image_key: Option<String>,
+    failed_image_key: Option<ImageKey>,
     failed_shader_key: Option<String>,
 }
 
@@ -125,78 +137,22 @@ impl BackgroundRenderer {
         if raw_path.is_empty() {
             return None;
         }
-        let path = resolve_path(raw_path, request.config_dir);
-        let key = path.to_string_lossy().into_owned();
-        let needs_image = self
-            .resources
-            .as_ref()
-            .and_then(|resources| resources.image.as_ref())
-            .is_none_or(|image| image.key != key);
-        if needs_image {
-            let failed = self
-                .resources
-                .as_ref()
-                .and_then(|resources| resources.failed_image_key.as_deref())
-                == Some(key.as_str());
-            if failed {
-                return None;
-            }
-            match image::open(&path).map(|image| image.to_rgba8()) {
-                Ok(image) => {
-                    let size =
-                        Size::<i32, Physical>::from((image.width() as i32, image.height() as i32));
-                    let texture = match renderer.import_memory(
-                        image.as_raw(),
-                        Fourcc::Abgr8888,
-                        (size.w, size.h).into(),
-                        false,
-                    ) {
-                        Ok(texture) => texture,
-                        Err(error) => {
-                            eventline::warn!(
-                                "background: image {} could not be uploaded: {error}",
-                                path.display()
-                            );
-                            let resources = self.resources.as_mut().expect("context ensured");
-                            resources.image = None;
-                            resources.failed_image_key = Some(key);
-                            return None;
-                        }
-                    };
-                    let resources = self.resources.as_mut().expect("context ensured");
-                    resources.image = Some(ImageResource {
-                        key: key.clone(),
-                        texture,
-                        size,
-                    });
-                    resources.failed_image_key = None;
-                }
-                Err(error) => {
-                    eventline::warn!(
-                        "background: image {} could not be loaded: {error}",
-                        path.display()
-                    );
-                    let resources = self.resources.as_mut().expect("context ensured");
-                    resources.image = None;
-                    resources.failed_image_key = Some(key);
-                    return None;
-                }
-            }
-        }
-        let (image_key, texture, image_size) = {
-            let image = self
-                .resources
-                .as_ref()
-                .and_then(|resources| resources.image.as_ref())
-                .expect("image loaded above");
-            (image.key.clone(), image.texture.clone(), image.size)
-        };
+        let image = self.image(
+            renderer,
+            ImageKey {
+                path: resolve_path(raw_path, request.config_dir),
+                // Preserve the existing classic upload behavior.
+                alpha: ImageAlpha::Straight,
+            },
+        )?;
         let (source, destination) =
-            image_layout(image_size, request.output_size, request.config.fit);
+            image_layout(image.size, request.output_size, request.config.fit);
         let alpha = request.config.intensity.clamp(0.0, 1.0);
+        let commit = classic_commit(&image.key, source, destination, alpha);
+        let texture = image.texture.clone();
         Some(BackgroundElement {
             id: self.id(request.output_name),
-            commit: classic_commit(&image_key, source, destination, alpha),
+            commit,
             texture,
             source,
             destination,
@@ -211,20 +167,52 @@ impl BackgroundRenderer {
         renderer: &mut GlesRenderer,
         request: &BackgroundRequest<'_>,
     ) -> Option<BackgroundElement> {
-        if !self.ensure_unit_texture(renderer) {
+        let image_path = request.config.path.trim();
+        let has_artwork = !image_path.is_empty()
+            && self
+                .image(
+                    renderer,
+                    ImageKey {
+                        path: resolve_path(image_path, request.config_dir),
+                        alpha: ImageAlpha::Premultiplied,
+                    },
+                )
+                .is_some();
+        if !has_artwork && !self.ensure_unit_texture(renderer) {
             return None;
         }
-        let shader = shader_request(request.config.shader.trim(), request.config_dir);
+        // Never pass the opaque legacy placeholder to a shader that expects
+        // artwork to supply its alpha mask. Missing artwork falls back to space.
+        let shader = shader_request(
+            if has_artwork || image_path.is_empty() {
+                request.config.shader.trim()
+            } else {
+                "space"
+            },
+            request.config_dir,
+        );
         if !self.ensure_shader(renderer, &shader) {
             return None;
         }
 
         let resources = self.resources.as_ref().expect("context ensured");
-        let texture = resources
-            .unit_texture
-            .as_ref()
-            .expect("unit texture ensured")
-            .clone();
+        let (texture, image_key) = if has_artwork {
+            let image = resources.image.as_ref().expect("artwork ensured");
+            (&image.texture, Some(&image.key))
+        } else {
+            (
+                resources
+                    .unit_texture
+                    .as_ref()
+                    .expect("unit texture ensured"),
+                None,
+            )
+        };
+        // Using the full source gives v_coords from (0,0) to (1,1) across
+        // the output, irrespective of either aspect ratio. The shader owns fit.
+        let size = texture.size();
+        let source = Rectangle::from_size((f64::from(size.w), f64::from(size.h)).into());
+        let texture = texture.clone();
         let program = resources
             .shader
             .as_ref()
@@ -259,16 +247,49 @@ impl BackgroundRenderer {
             ),
         };
         let destination = Rectangle::from_size(request.output_size);
+        let commit = field_commit(&shader.key, image_key, destination, uniforms);
         Some(BackgroundElement {
             id: self.id(request.output_name),
-            commit: field_commit(&shader.key, destination, uniforms),
+            commit,
             texture,
-            source: Rectangle::new((0.0, 0.0).into(), (1.0, 1.0).into()),
+            source,
             destination,
             alpha: 1.0,
             program: Some(program),
             uniforms: Some(uniforms),
         })
+    }
+
+    fn image(&mut self, renderer: &mut GlesRenderer, key: ImageKey) -> Option<&ImageResource> {
+        let resources = self.resources.as_mut().expect("context ensured");
+        if resources
+            .image
+            .as_ref()
+            .is_some_and(|image| image.key == key)
+        {
+            return resources.image.as_ref();
+        }
+        if resources.failed_image_key.as_ref() == Some(&key) {
+            return None;
+        }
+        resources.image = None;
+        match load_image(renderer, &key) {
+            Ok((texture, size)) => {
+                if key.alpha == ImageAlpha::Premultiplied {
+                    eventline::info!(
+                        "halley:wallpaper-texture-v1: loaded field artwork {}",
+                        key.path.display()
+                    );
+                }
+                resources.image = Some(ImageResource { key, texture, size });
+                resources.failed_image_key = None;
+            }
+            Err(error) => {
+                eventline::warn!("background: image {}: {error}", key.path.display());
+                resources.failed_image_key = Some(key);
+            }
+        }
+        resources.image.as_ref()
     }
 
     fn ensure_unit_texture(&mut self, renderer: &mut GlesRenderer) -> bool {
@@ -366,6 +387,34 @@ impl BackgroundRenderer {
             .or_insert_with(Id::new)
             .clone()
     }
+}
+
+fn load_image(
+    renderer: &mut GlesRenderer,
+    key: &ImageKey,
+) -> Result<(GlesTexture, Size<i32, Physical>), String> {
+    let mut image = image::open(&key.path)
+        .map_err(|error| format!("could not be loaded: {error}"))?
+        .into_rgba8();
+    if key.alpha == ImageAlpha::Premultiplied {
+        for pixel in image.pixels_mut() {
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel.0[..3] {
+                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+    let size = Size::from((image.width() as i32, image.height() as i32));
+    // Smithay's GLES mapping for Abgr8888 is GL_RGBA/GL_UNSIGNED_BYTE.
+    let texture = renderer
+        .import_memory(
+            image.as_raw(),
+            Fourcc::Abgr8888,
+            (size.w, size.h).into(),
+            false,
+        )
+        .map_err(|error| format!("could not be uploaded: {error}"))?;
+    Ok((texture, size))
 }
 
 struct ShaderRequest {
@@ -466,7 +515,7 @@ fn image_layout(
 }
 
 fn classic_commit(
-    key: &str,
+    key: &ImageKey,
     source: Rectangle<f64, Buffer>,
     destination: Rectangle<i32, Physical>,
     alpha: f32,
@@ -484,11 +533,13 @@ fn classic_commit(
 
 fn field_commit(
     key: &str,
+    image_key: Option<&ImageKey>,
     destination: Rectangle<i32, Physical>,
     uniforms: FieldUniforms,
 ) -> CommitCounter {
     let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
+    image_key.hash(&mut hasher);
     hash_rectangle(destination, &mut hasher);
     for value in [
         uniforms.resolution.0,
