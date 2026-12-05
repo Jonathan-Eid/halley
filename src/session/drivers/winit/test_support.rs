@@ -109,7 +109,9 @@ pub(super) fn install(app: &mut App, handle: &LoopHandle<'static, App>) {
             let mut layout_error = None;
             let command = std::str::from_utf8(&bytes[..size]).unwrap();
             let parts = command.split_whitespace().collect::<Vec<_>>();
-            if matches!(parts.first(), Some(&"key") | Some(&"seat-key")) {
+            if parts.as_slice() == ["host-focus-lost"] {
+                super::host_focus_lost(app);
+            } else if matches!(parts.first(), Some(&"key") | Some(&"seat-key")) {
                 let seat_key = parts[0] == "seat-key";
                 assert_eq!(parts.len(), if seat_key { 4 } else { 3 });
                 let code = parts[1].parse().unwrap();

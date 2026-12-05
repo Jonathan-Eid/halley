@@ -122,29 +122,32 @@ pub(crate) fn snap_window<D: SessionDriver>(
     session: &mut Session<D>,
     direction: halley_config::Direction,
     output: Option<&str>,
-) -> bool {
-    let Some(record) = super::focused_window_record(session, output) else {
-        return false;
-    };
+    latched: Option<halley_core::field::NodeId>,
+) -> Option<halley_core::field::NodeId> {
+    // A missing or ineligible latched window must not fall back to the
+    // currently focused window before the chord is released.
+    let record = match latched {
+        Some(id) => session
+            .nodes
+            .record(id)
+            .filter(|record| !record.collapsed)
+            .cloned(),
+        None => super::focused_window_record(session, output),
+    }?;
     let id = record.id;
     if session.clusters.is_member(id)
         || session.clusters.active_on(&record.output).is_some()
         || super::node_user_pinned(session, id)
         || crate::input::grab::belongs_to_surface(session.interactions.grab(), &record.surface)
     {
-        return false;
+        return None;
     }
-    let Some(live) = session.wayland.space.element_geometry(&record.window) else {
-        return false;
-    };
+    let live = session.wayland.space.element_geometry(&record.window)?;
     let gap = session.settings.field.gap.ceil() as i32;
     let works = collect_works(session, gap);
-    if works.is_empty() {
-        return false;
-    }
     let strip = halley_core::snap::build_strip(&works);
     if strip.is_empty() {
-        return false;
+        return None;
     }
     let (center_x, _center_y) = rect_center(live);
     // Drop a stale entry: the window no longer sits where we snapped it.
@@ -193,7 +196,7 @@ pub(crate) fn snap_window<D: SessionDriver>(
                 },
             );
             session.request_redraw();
-            return true;
+            return Some(id);
         }
     }
 
@@ -218,10 +221,7 @@ pub(crate) fn snap_window<D: SessionDriver>(
                 }
                 None => halley_core::snap::initial_index(&works, center_x, horizontal),
             };
-            let Some(index) = index else {
-                return false;
-            };
-            strip[index].clone()
+            strip[index?].clone()
         }
         halley_config::Direction::Up | halley_config::Direction::Down => {
             // Current monitor only: the output containing the window
@@ -230,11 +230,7 @@ pub(crate) fn snap_window<D: SessionDriver>(
             let work = works
                 .iter()
                 .find(|work| work.work.contains(cx, cy))
-                .or_else(|| works.iter().find(|work| work.name == record.output))
-                .cloned();
-            let Some(work) = work else {
-                return false;
-            };
+                .or_else(|| works.iter().find(|work| work.name == record.output))?;
             let vertical = match direction {
                 halley_config::Direction::Up => Vertical::Up,
                 _ => Vertical::Down,
@@ -299,7 +295,7 @@ pub(crate) fn snap_window<D: SessionDriver>(
     );
     pointer_reconcile(session);
     session.request_redraw();
-    true
+    Some(id)
 }
 
 fn pointer_reconcile<D: SessionDriver>(session: &mut Session<D>) {

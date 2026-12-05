@@ -144,6 +144,18 @@ impl super::OutputDriver for WinitDriver {
         states
     }
 
+    #[cfg(test)]
+    fn output_requires_lock_frame(&self, output: &smithay::output::Output) -> bool {
+        // The synthetic outputs have no host window in which to present a frame.
+        output == self.backend.output()
+    }
+
+    #[cfg(test)]
+    fn capture_output_available(&self, _output: &smithay::output::Output) -> bool {
+        // Offscreen outputs remain available to the capture fixtures.
+        true
+    }
+
     fn test_output_configuration(
         &mut self,
         configuration: &[super::output::OutputConfiguration],
@@ -231,6 +243,12 @@ impl super::SessionDriver for WinitDriver {
 }
 
 type App = Session<WinitDriver>;
+
+fn host_focus_lost(app: &mut App) {
+    // Modifier releases while the parent window is unfocused may not arrive.
+    app.keyboard.snap_chord_target = None;
+    app.key_repeat.cancel();
+}
 
 fn apply_runtime_config(app: &mut App, reload: crate::config::ConfigReload) {
     let accepted = matches!(reload, crate::config::ConfigReload::Loaded(_));
@@ -958,6 +976,7 @@ pub fn run(explicit_config_path: Option<std::path::PathBuf>) {
                 app.notify_output_management();
                 app.request_redraw();
             }
+            WinitEvent::Focus(false) if !cfg!(test) => host_focus_lost(app),
             WinitEvent::Input(event) => {
                 // Test sessions open real windows on the developer's desktop.
                 // They receive input only from their private control socket

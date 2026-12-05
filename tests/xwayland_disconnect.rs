@@ -78,6 +78,8 @@ mod output_origin;
 mod pointer_warp;
 #[path = "support/resize_drag.rs"]
 mod resize_drag;
+#[path = "support/snap_chord.rs"]
+mod snap_chord;
 #[path = "support/steam_close.rs"]
 mod steam_close;
 #[path = "support/surface_dismissal.rs"]
@@ -169,7 +171,11 @@ impl Fixture {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         let config = path.join("halley.rune");
         let bindings = if two_outputs {
-            "  \"alt+tab\" \"cycle-focus\"\n  \"F6\" \"cluster-mode\"\n  \"alt+q\" \"close-focused\"\n  \"F7\" \"close-focused\"\n  \"F8\" \"resize-window-right\"\n  \"F9\" \"resize-window-down\"\n  \"F10\" \"toggle-fullscreen\"\n"
+            concat!(
+                "  \"alt+tab\" \"cycle-focus\"\n  \"F6\" \"cluster-mode\"\n  \"alt+q\" \"close-focused\"\n  \"F7\" \"close-focused\"\n  \"F8\" \"resize-window-right\"\n  \"F9\" \"resize-window-down\"\n  \"F10\" \"toggle-fullscreen\"\n",
+                "  \"ctrl+alt+left\" \"snap-left\"\n  \"ctrl+alt+right\" \"snap-right\"\n  \"ctrl+alt+up\" \"snap-up\"\n  \"ctrl+alt+down\" \"snap-down\"\n",
+                "  \"ctrl+alt+F11\" \"snap-up\" with scope \"global\"\n",
+            )
         } else {
             ""
         };

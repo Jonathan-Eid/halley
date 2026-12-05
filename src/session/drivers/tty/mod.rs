@@ -816,6 +816,9 @@ pub fn run(explicit_config_path: Option<std::path::PathBuf>) {
                     let was_paused = app.driver.pause_reasons.any();
                     app.driver.pause_reasons.session = true;
                     app.interactions.steam_close_pressed = None;
+                    // Modifier releases on another VT may not reach this seat.
+                    app.keyboard.snap_chord_target = None;
+                    app.key_repeat.cancel();
                     libinput_for_session.suspend();
                     if !was_paused {
                         suspend_redraw_state(app, &loop_handle);

@@ -13,7 +13,9 @@ use std::hash::Hash;
 
 use halley_config::{Action, BindingScope, ModifierKey, Modifiers};
 use smithay::backend::input::{ButtonState, KeyState, Keycode};
-use smithay::input::keyboard::{Keysym, ModifiersState};
+use smithay::input::keyboard::{Keysym, ModifiersState, xkb};
+
+use crate::session::{Session, SessionDriver};
 
 use keybinds::{BackendKind, ResolvedBind, ResolvedTrigger, WheelDirection};
 
@@ -361,9 +363,31 @@ pub struct Keyboard {
     /// closure (pointer events don't carry modifier state directly).
     pub effective_mod: ModifierKey,
     pub side_modifiers: SideModifiers,
+    /// First successfully snapped window while XKB Ctrl and Alt stay depressed.
+    pub(crate) snap_chord_target: Option<halley_core::field::NodeId>,
     pub(crate) delivery: keyboard_delivery::Delivery,
     /// Resolved once at startup from Halley's built-in terminal priority list.
     terminal_command: Option<String>,
+}
+
+pub(crate) fn snap_chord_held<D: SessionDriver>(session: &mut Session<D>) -> bool {
+    session
+        .keyboard_handle()
+        .with_xkb_state(session, |context| {
+            let xkb = context.xkb().lock().unwrap();
+            // SAFETY: the state is only borrowed while the XKB lock is held.
+            let state = unsafe { xkb.state() };
+            // Bindings match effective modifiers, but only a continuous hold (not
+            // latched or locked modifiers) keeps a snap target across key presses.
+            state.mod_name_is_active(xkb::MOD_NAME_CTRL, xkb::STATE_MODS_DEPRESSED)
+                && state.mod_name_is_active(xkb::MOD_NAME_ALT, xkb::STATE_MODS_DEPRESSED)
+        })
+}
+
+pub(crate) fn sync_snap_chord<D: SessionDriver>(session: &mut Session<D>) {
+    if session.keyboard.snap_chord_target.is_some() && !snap_chord_held(session) {
+        session.keyboard.snap_chord_target = None;
+    }
 }
 
 impl Keyboard {
@@ -380,6 +404,7 @@ impl Keyboard {
             binds,
             effective_mod,
             side_modifiers: SideModifiers::default(),
+            snap_chord_target: None,
             delivery: keyboard_delivery::Delivery::default(),
             terminal_command,
         }
@@ -392,9 +417,11 @@ impl Keyboard {
         path: Option<&std::ffi::OsStr>,
     ) {
         let side_modifiers = self.side_modifiers;
+        let snap_chord_target = self.snap_chord_target;
         let delivery = std::mem::take(&mut self.delivery);
         *self = Self::from_config(keybinds, backend, path);
         self.side_modifiers = side_modifiers;
+        self.snap_chord_target = snap_chord_target;
         self.delivery = delivery;
     }
 

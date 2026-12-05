@@ -343,6 +343,7 @@ pub(super) fn handle<D, B>(
         },
     );
     crate::input::keyboard_delivery::finish(session);
+    crate::input::sync_snap_chord(session);
     if forwarded_non_modifier_press {
         close_blooms_for_typing_away(session);
     }

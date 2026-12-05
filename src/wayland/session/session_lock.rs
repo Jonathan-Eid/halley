@@ -584,6 +584,7 @@ where
             event.time(),
             |_, _, _| FilterResult::Forward,
         );
+        crate::input::sync_snap_chord(session);
         session.request_redraw();
         return;
     }

@@ -418,6 +418,9 @@ a window centred on the middle output goes to that output's left half, then
 the leftmost output's right half, then its left half, then wraps to the
 rightmost output's right half, and so on. Up and down snap to the top or
 bottom half of the current monitor only and never cycle across outputs.
+While you hold Ctrl+Alt, each snap affects the first window snapped during
+that hold, even if it moves to another monitor or focus changes. Release
+either modifier to let the next chord pick the focused window again.
 Snap state is stored per window, so successive presses continue the cycle;
 pressing the same vertical direction again while snapped to that half
 unsnaps back to the pre-snap rect. Manually moving or resizing a snapped

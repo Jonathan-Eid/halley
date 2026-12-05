@@ -318,12 +318,24 @@ pub(crate) fn dispatch<D: SessionDriver>(
             }
         }
         super::dispatch::SessionControl::Snap(direction) => {
+            // Even global bindings cannot snap from an active cluster workspace.
             if session
                 .clusters
                 .active_on(action_output.as_deref().unwrap_or(""))
                 .is_none()
             {
-                super::super::snap::snap_window(session, direction, action_output.as_deref());
+                let held =
+                    origin == DispatchOrigin::Keyboard && crate::input::snap_chord_held(session);
+                let target = session.keyboard.snap_chord_target.filter(|_| held);
+                let snapped = super::super::snap::snap_window(
+                    session,
+                    direction,
+                    action_output.as_deref(),
+                    target,
+                );
+                if held && target.is_none() {
+                    session.keyboard.snap_chord_target = snapped;
+                }
             }
         }
         super::dispatch::SessionControl::MoveNode(direction) => {
