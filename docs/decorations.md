@@ -54,8 +54,10 @@ compositor's modifier-based resize gesture.
 
 `resize-assist` adds forgiveness without widening the strip into app content:
 
-- `outside-px` (0–24) adds a grab area just outside the frame. Real window
-  surfaces, titlebar buttons, popups, layers, and shell controls take priority.
+- `outside-px` (0–24) adds a grab area just outside the frame. A visible edge
+  can take a plain left drag over a window directly underneath that edge.
+  Foreground surfaces, nearby windows that don't cover the edge, titlebar
+  buttons, popups, layers, and shell controls keep their clicks.
   The plain left `pan-field` binding still pans on empty Field, but a resize
   target wins when both apply. Other pointer bindings keep their priority.
 - `corner-px` (0–48) extends the diagonal targets along the perimeter. It does

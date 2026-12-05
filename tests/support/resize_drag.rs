@@ -417,6 +417,159 @@ fn place_at(fixture: &mut Fixture, id: u64, x: i32, y: i32) {
     }));
 }
 
+#[test]
+#[ignore = "requires Wayland, XWayland and HALLEY_TEST_WINIT_SERVER; overlapping client drag"]
+fn resize_assist_visible_edge_beats_only_the_window_behind_it() {
+    let mut fixture = Fixture::with_two_outputs(
+        "animations:\n enabled false\nend\ninput:\n focus-mode \"hover\"\nend\ndecorations:\n resize-assist:\n  velocity-px 0\n  dwell-ms 0\n end\nend\n",
+    );
+    let input = Input::new(&fixture);
+    let (mut edge_queue, mut edge_client) = native_window(&fixture);
+    let edge = fixture.node("surviving native window").id;
+    let (mut cover_queue, mut cover_client) =
+        native_window_named(&fixture, "Overlapping client", "halley.cover", [0; 4]);
+    let cover = fixture.node("Overlapping client").id;
+    let (mut key_queue, mut key_client) =
+        native_window_named(&fixture, "Keyboard client", "halley.keyboard", [0; 4]);
+    let keyboard = fixture.node("Keyboard client").id;
+    let _keyboard = observe_keyboard(&mut key_queue, &mut key_client);
+    edge_client.resize_for_configures = true;
+    let (_edge_pointer, _edge_warp) = super::pointer_warp::bind(&mut edge_queue, &mut edge_client);
+    let (_cover_pointer, _cover_warp) =
+        super::pointer_warp::bind(&mut cover_queue, &mut cover_client);
+    for (id, x, y) in [(edge, 90, 160), (cover, 230, 160), (keyboard, 120, 420)] {
+        super::fullscreen_multi_output::place(&mut fixture, id, id != keyboard);
+        fixture.ack(Request::Node(NodeRequest::MoveTo {
+            x,
+            y,
+            selector: Some(NodeSelector::Id(id)),
+            output: None,
+        }));
+    }
+
+    let probe = || {
+        wait_for("settled overlapping client rectangles on winit-2", || {
+            let snapshot = input.state();
+            let edge_window = window(&snapshot, edge)?;
+            let cover_window = window(&snapshot, cover)?;
+            let [left, top, width, height] = presented_rect(edge_window)?;
+            let [cover_x, cover_y, cover_w, cover_h] = presented_rect(cover_window)?;
+            let (x, y) = (left + width + 7, top + height / 2);
+            let output = &snapshot["outputs_geometry"]["winit-2"];
+            let output_x = output[0].as_i64()?;
+            let output_y = output[1].as_i64()?;
+            let output_w = output[2].as_i64()?;
+            let output_h = output[3].as_i64()?;
+            (edge_window["camera_settled"] == true
+                && cover_window["camera_settled"] == true
+                && (0..output_w).contains(&x)
+                && (0..output_h).contains(&y)
+                && (cover_x + 8..cover_x + cover_w - 8).contains(&x)
+                && (cover_y + 8..cover_y + cover_h - 8).contains(&y)
+                && cover_x < left + width - 8)
+                .then_some((
+                    (x + output_x) as f64,
+                    (y + output_y) as f64,
+                    width as i32,
+                    height as i32,
+                ))
+        })
+    };
+
+    // Same geometry, opposite stack: the real foreground surface must win.
+    request_native_focus(&mut fixture, cover);
+    let (x, y, _, _) = probe();
+    assert_ne!(input.motion(x, y)["hover_cursor"], "e-resize");
+    let press = input.button(272, true);
+    input.button(272, false);
+    assert_eq!(press["resizing"], false);
+    cover_queue.roundtrip(&mut cover_client).unwrap();
+    use wayland_client::WEnum::Value;
+    use wayland_client::protocol::wl_pointer::ButtonState::{Pressed, Released};
+    assert_eq!(
+        cover_client.pointer_buttons,
+        [(272, Value(Pressed)), (272, Value(Released))]
+    );
+    cover_client.pointer_buttons.clear();
+
+    // An existing client grab is authoritative even after moving past the
+    // now-foreground edge. Exercise another press while that grab is held.
+    request_native_focus(&mut fixture, edge);
+    let (x, y, _, _) = probe();
+    input.motion(x + 24.0, y);
+    input.button(273, true);
+    assert_ne!(input.motion(x, y)["hover_cursor"], "e-resize");
+    let press = input.button(272, true);
+    input.button(272, false);
+    input.button(273, false);
+    assert_eq!(press["resizing"], false);
+    cover_queue.roundtrip(&mut cover_client).unwrap();
+    assert_eq!(
+        cover_client.pointer_buttons,
+        [
+            (273, Value(Pressed)),
+            (272, Value(Pressed)),
+            (272, Value(Released)),
+            (273, Value(Released))
+        ]
+    );
+    cover_client.pointer_buttons.clear();
+
+    // Bring up the edge owner without moving either client. A near miss on
+    // its exposed right edge should resize it, not click the client below.
+    request_native_focus(&mut fixture, edge);
+    request_native_focus(&mut fixture, keyboard);
+    assert_native_focus(&mut fixture, keyboard, &mut key_queue, &mut key_client);
+    assert_eq!(input.state()["selected_output"], "winit");
+    let (x, y, width, height) = probe();
+    let hover = input.motion(x, y);
+    key_queue.roundtrip(&mut key_client).unwrap();
+    let keyboard_still_focused = key_client.keyboard_focused;
+    let press = input.button(272, true);
+    input.motion(x + 31.0, y);
+    let release = input.button(272, false);
+    edge_queue.roundtrip(&mut edge_client).unwrap();
+    cover_queue.roundtrip(&mut cover_client).unwrap();
+    assert_eq!(
+        press["resizing"], true,
+        "visible edge lost the drag: lower client buttons={:?}, edge client size={:?}",
+        cover_client.pointer_buttons, edge_client.configured_size
+    );
+    assert_eq!(hover["hover_cursor"], "e-resize");
+    assert_eq!(hover["selected_output"], "winit-2");
+    assert_eq!(hover["focused"], keyboard);
+    assert!(
+        keyboard_still_focused,
+        "hover took the client's keyboard focus"
+    );
+    assert_eq!(press["focused"], edge);
+    assert_eq!(release["resizing"], false);
+    assert!(cover_client.pointer_buttons.is_empty());
+    assert!(edge_client.pointer_buttons.is_empty());
+    wait_for("foreground client receives horizontal resize", || {
+        edge_queue.roundtrip(&mut edge_client).unwrap();
+        (edge_client.configured_size == (width + 31, height)).then_some(())
+    });
+
+    // Unlike plain pan-field, an explicit binding to pan over windows must
+    // still own this exact gesture, and hover must not advertise resize.
+    let config = fixture.path.join("halley.rune");
+    let text = fs::read_to_string(&config).unwrap().replace(
+        "keybinds:\n",
+        "keybinds:\n  \"click-left\" \"pan-field-always\"\n",
+    );
+    fs::write(config, text).unwrap();
+    fixture.ack(Request::ConfigReload);
+    let (x, y, _, _) = probe();
+    wait_for("alternate binding removes the resize cue", || {
+        input.motion(x, y)["hover_cursor"].is_null().then_some(())
+    });
+    let press = input.button(272, true);
+    input.button(272, false);
+    assert_eq!(press["resizing"], false);
+    assert_eq!(press["panning"], true);
+}
+
 fn right_halo(input: &Input, id: u64) -> (f64, f64) {
     let [left, top, width, height] = rect(input, id);
     ((left + width + 7) as f64, (top + height / 2) as f64)

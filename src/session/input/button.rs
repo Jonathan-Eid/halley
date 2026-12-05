@@ -1093,7 +1093,7 @@ fn node_press<D: SessionDriver>(
     intercepted
 }
 
-/// Only a plain press on background unclaimed by real targets may use the halo.
+/// The eligible halo can claim a plain press after shell targets and bindings.
 fn resize_assist_press<D: SessionDriver>(
     session: &mut Session<D>,
     click: Click,
@@ -1102,11 +1102,13 @@ fn resize_assist_press<D: SessionDriver>(
     if click.button != BTN_LEFT
         || click.state != ButtonState::Pressed
         || !super::super::pointer::resize_is_unmodified(session)
+        || session.interactions.has_grab()
+        || session.pointer_handle().is_grabbed()
+        || super::super::pointer::has_active_constraint(session)
     {
         return false;
     }
     let Some(crate::input::pointer::PointerRoute {
-        target: crate::input::pointer::PointerTarget::Background,
         resize_assist: Some(target),
         ..
     }) = route

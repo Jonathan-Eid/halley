@@ -311,10 +311,18 @@ pub(super) fn update_hover<D: SessionDriver>(
     session: &mut Session<D>,
     route: &crate::input::pointer::PointerRoute,
     serial: Serial,
+    resize_halo: bool,
 ) {
     if session.settings.input.focus_mode != halley_config::FocusMode::Hover
         || hover_is_blocked(session)
     {
+        return;
+    }
+
+    if resize_halo {
+        // Follow the pointer across outputs without focusing the edge owner
+        // or the ordinary client underneath this resize affordance.
+        crate::wayland::focus::select_output(&mut session.wayland, &route.output);
         return;
     }
 

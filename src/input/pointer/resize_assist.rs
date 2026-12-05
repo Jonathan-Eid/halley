@@ -161,8 +161,23 @@ pub(super) struct OutsideHit {
     pub expires_at: Option<Duration>,
 }
 
-// Return a handle and squared distance to the frame. Callers only use this
-// as a fallback after checking all real surfaces, including lower windows.
+// Sample just inside the nearest edge (or corner), in logical screen space.
+pub(super) fn edge_sample(
+    frame: Rectangle<i32, Logical>,
+    point: Point<f64, Logical>,
+) -> Point<f64, Logical> {
+    let frame = frame.to_f64();
+    Point::from((
+        point
+            .x
+            .clamp(frame.loc.x + 0.5, frame.loc.x + frame.size.w - 0.5),
+        point
+            .y
+            .clamp(frame.loc.y + 0.5, frame.loc.y + frame.size.h - 0.5),
+    ))
+}
+
+// Return a geometric candidate. The routing pass decides its priority.
 pub(super) fn outside_handle(
     frame: Rectangle<i32, Logical>,
     point: Point<f64, Logical>,

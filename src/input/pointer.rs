@@ -50,7 +50,7 @@ pub struct PointerRoute {
     /// True when this route landed in a client popup promoted above the desktop
     /// top layer. Desktop landmarks must not intercept that promoted surface.
     pub is_desktop_popup: bool,
-    /// An outside-the-frame hint on a Background route, never a focus target.
+    /// A plain-left resize candidate, separate from the client focus route.
     pub(crate) resize_assist: Option<ResizeAssistTarget>,
 }
 
@@ -61,6 +61,20 @@ pub(crate) struct ResizeAssistTarget {
     pub source_location: Point<f64, Logical>,
     pub visual_geometry: Rectangle<i32, Logical>,
     pub expires_at: Option<std::time::Duration>,
+}
+
+struct ResizeAssistCandidate {
+    target: ResizeAssistTarget,
+    distance_squared: f64,
+    visible_edge: Option<Point<f64, Logical>>,
+}
+
+fn nearest_resize_assist(
+    candidates: impl Iterator<Item = ResizeAssistCandidate>,
+) -> Option<ResizeAssistTarget> {
+    candidates
+        .min_by(|a, b| a.distance_squared.total_cmp(&b.distance_squared))
+        .map(|candidate| candidate.target)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -421,7 +435,7 @@ pub fn route_to_client(
         target: PointerTarget::Background,
         visual_geometry: None,
         is_desktop_popup: false,
-        resize_assist: resize_assist.map(|(_, target)| target),
+        resize_assist,
     })
 }
 
@@ -459,7 +473,7 @@ fn window_under(
     output: &Output,
     output_local: Point<f64, Logical>,
     hit_kind: WindowHitKind,
-    resize_assist: &mut Option<(f64, ResizeAssistTarget)>,
+    resize_assist: &mut Option<ResizeAssistTarget>,
 ) -> Option<PointerRoute> {
     let output_geometry = context.space.output_geometry(output)?;
     let screen_position = (
@@ -527,6 +541,11 @@ fn window_under(
         Some(*window)
     });
 
+    let assist = context
+        .resize_approach
+        .filter(|_| hit_kind == WindowHitKind::Any && context.decorations.resize_assist.enabled);
+    let mut higher_frames: Vec<Rectangle<f64, Logical>> = Vec::new();
+    let mut candidates = Vec::new();
     for (stack_index, window, presentation) in windows.into_iter().rev() {
         if !crate::wayland::window_is_on_output(window, output, context.primary) {
             continue;
@@ -559,8 +578,19 @@ fn window_under(
             }
         }
         let visual_geometry = presentation.visual_geometry();
+        let mut frame = visual_geometry;
         let surface = window.wl_surface();
         let fullscreen = context.fullscreen.suppresses_window_chrome(window);
+        let fullscreen_or_pending = surface
+            .as_deref()
+            .is_some_and(|surface| context.fullscreen.is_fullscreen_or_pending(surface));
+        let ordinary_window = assist.is_some()
+            && !fullscreen
+            && !fullscreen_or_pending
+            && presentation.cluster_depth().is_none()
+            && surface
+                .as_deref()
+                .is_some_and(|surface| !context.maximize.contains(surface));
         let chrome =
             crate::titlebar::WindowChrome::for_window(window, context.decorations, context.font);
         let chrome_visible = surface.as_ref().is_none_or(|surface| {
@@ -591,9 +621,7 @@ fn window_under(
             let border_resize_allowed = context.decorations.resize_using_border
                 && chrome.mode != crate::titlebar::DecorationMode::Unmanaged
                 && crate::window::accepts_compositor_grab(window)
-                && !surface
-                    .as_deref()
-                    .is_some_and(|surface| context.fullscreen.is_fullscreen_or_pending(surface))
+                && !fullscreen_or_pending
                 && !crate::input::grab::window_resize_blocked(
                     context.nodes,
                     context.clusters,
@@ -611,9 +639,7 @@ fn window_under(
                 },
                 |layout| layout.outer,
             );
-            let assist = context
-                .resize_approach
-                .filter(|_| context.decorations.resize_assist.enabled);
+            frame = outer;
             let band = border_resize_band(border_width);
             let route = |hit| PointerRoute {
                 output: output.clone(),
@@ -661,21 +687,32 @@ fn window_under(
                     approach,
                     band,
                 )
-                && resize_assist
-                    .as_ref()
-                    .is_none_or(|(nearest, _)| hit.distance_squared < *nearest)
             {
-                *resize_assist = Some((
-                    hit.distance_squared,
-                    ResizeAssistTarget {
+                // A point just inside the nearest part of the frame proves
+                // local overlap, not mere proximity to a different window.
+                // Anything higher in the presentation stack can hide that
+                // edge even if it does not take input at the pointer itself.
+                let visible_edge = ordinary_window
+                    .then(|| resize_assist::edge_sample(outer, screen_location))
+                    .filter(|edge| {
+                        output_geometry.to_f64().contains(*edge)
+                            && !higher_frames.iter().any(|frame| frame.contains(*edge))
+                    });
+                candidates.push(ResizeAssistCandidate {
+                    target: ResizeAssistTarget {
                         window: window.clone(),
                         handle: hit.handle,
                         source_location: presentation.source_from_screen(screen_location),
                         visual_geometry,
                         expires_at: hit.expires_at,
                     },
-                ));
+                    distance_squared: hit.distance_squared,
+                    visible_edge,
+                });
             }
+        }
+        if assist.is_some() {
+            higher_frames.push(frame.to_f64());
         }
         if visual_bounds_required(hit_kind, crate::xwayland::is_x11(window))
             && !presentation.contains_screen(screen_location)
@@ -698,6 +735,18 @@ fn window_under(
         let Some(focus) = window_focus(window, location, render_location, surface_type) else {
             continue;
         };
+        // Only previously visited frames can claim a toplevel hit. Keep the
+        // actual surface route for motion, other buttons and explicit binds.
+        let resize_assist = if ordinary_window && crate::window::accepts_compositor_grab(window) {
+            nearest_resize_assist(candidates.into_iter().filter(|candidate| {
+                candidate.target.window != *window
+                    && candidate
+                        .visible_edge
+                        .is_some_and(|edge| visual_geometry.to_f64().contains(edge))
+            }))
+        } else {
+            None
+        };
         return Some(PointerRoute {
             output: output.clone(),
             location,
@@ -705,9 +754,10 @@ fn window_under(
             target: PointerTarget::Window(window.clone()),
             visual_geometry: Some(presentation.visual_geometry()),
             is_desktop_popup: hit_kind == WindowHitKind::Popup,
-            resize_assist: None,
+            resize_assist,
         });
     }
+    *resize_assist = nearest_resize_assist(candidates.into_iter());
     None
 }
 

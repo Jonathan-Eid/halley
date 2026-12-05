@@ -278,6 +278,9 @@ fn route_client_at<D: SessionDriver>(
         },
         position,
     )?;
+    if route.resize_assist.is_some() && !resize_binding_allows_assist(session, &route.output) {
+        route.resize_assist = None;
+    }
     if super::screenshot::hit(session, Point::from(position)).is_some() {
         route.location = Point::from(position);
         route.focus = None;
@@ -322,6 +325,22 @@ fn route_client_at<D: SessionDriver>(
         route.resize_assist = None;
     }
     Some(route)
+}
+
+fn resize_binding_allows_assist<D: SessionDriver>(
+    session: &Session<D>,
+    output: &smithay::output::Output,
+) -> bool {
+    use super::input::{binding_context_for_output, bindings_enabled};
+    !bindings_enabled(session)
+        || crate::input::match_pointer_bind(
+            &session.keyboard.binds,
+            &session.keyboard_handle().modifier_state(),
+            session.keyboard.side_modifiers,
+            binding_context_for_output(session, Some(&output.name())),
+            crate::input::buttons::BTN_LEFT,
+        )
+        .is_none_or(|action| action == halley_config::Action::PointerPanField)
 }
 
 fn xwayland_relative_motion_allowed(
